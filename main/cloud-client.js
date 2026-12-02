@@ -39,7 +39,7 @@ async function request(cfg, apiPath, options) {
   const url = buildUrl(cfg, apiPath);
   const headers = { Accept: 'application/json' };
   if (opt.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (opt.token) headers.Authorization = 'Bearer ' + opt.token;
+  if (opt.token) headers['X-Cloud-Token'] = opt.token;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   let res, text;
