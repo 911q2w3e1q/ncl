@@ -22,9 +22,12 @@ const saves = require('./saves');
 const gameLayout = require('./game-layout');
 const joinServer = require('./join-server');
 const curseforge = require('./curseforge');
+const cloudClient = require('./cloud-client');
+const cloudAuth = require('./cloud-auth');
+const cloudSync = require('./cloud-sync');
 
 const LAUNCHER_NAME = 'NCL';
-const LAUNCHER_VERSION = '1.11.4';
+const LAUNCHER_VERSION = '1.11.7';
 const MANIFEST_URL = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
 const JAVA_MANIFEST_URL = 'https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json';
 const GITHUB_REPO = '911q2w3e1q/ncl';
@@ -2588,6 +2591,87 @@ function getState() {
 
 function registerIPC() {
   ipcMain.handle('launcher:getState', () => getState());
+  function cloudConfigPath() { return path.join(paths().launcher, 'cloud-config.json'); }
+  function cloudLauncherDir() { return paths().launcher; }
+  function cloudGetSettings() { return loadSettings(); }
+  function cloudGetInstances() {
+    const s = loadSettings();
+    return { current: s.selectedVersionId || '', list: listInstalled().map((v) => ({ id: v.id, name: v.id, versionId: v.mc || v.id, gameRootRef: '.' })) };
+  }
+  function cloudApplyProfile(p) {
+    try {
+      const s = loadSettings();
+      if (p.prefs && typeof p.prefs === 'object') {
+        const allowed = cloudSync.PREFS_WHITELIST;
+        for (const k of allowed) {
+          if (Object.prototype.hasOwnProperty.call(p.prefs, k)) s.global[k] = p.prefs[k];
+        }
+        saveSettings(s);
+      }
+      if (p.versions && p.versions.current && listInstalled().some((v) => v.id === p.versions.current)) {
+        s.selectedVersionId = p.versions.current;
+        saveSettings(s);
+      }
+    } catch (e) { }
+  }
+
+  ipcMain.handle('cloud:status', () => {
+    try {
+      const cfg = cloudClient.readConfig(cloudConfigPath());
+      const a = cloudAuth.loadState(cloudLauncherDir());
+      const lp = cloudSync.loadLocal(cloudLauncherDir());
+      return { ok: true, loggedIn: !!a.token, userId: a.userId, username: a.username,
+        lastSyncAt: lp.updatedAt || 0, cloudUrl: cfg.url, autoSync: cfg.autoSync };
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('cloud:setUrl', (_, payload) => {
+    try {
+      const url = String((payload && payload.url) || '').trim();
+      if (url) { const parsed = cloudClient.parseUrl(url); if (!parsed.base) throw new Error('地址无效'); }
+      const old = cloudClient.readConfig(cloudConfigPath());
+      cloudClient.writeConfig(cloudConfigPath(), { url, autoSync: payload && payload.autoSync !== undefined ? !!payload.autoSync : old.autoSync });
+      return { ok: true };
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('cloud:register', async (_, payload) => {
+    try {
+      const a = cloudAuth.makeAuth(cloudConfigPath(), cloudLauncherDir());
+      const r = await a.register(payload.email, payload.username, payload.password);
+      return Object.assign({ ok: true }, r);
+    } catch (e) { return { ok: false, error: String(e && e.message || e), kind: e && e.kind }; }
+  });
+
+  ipcMain.handle('cloud:login', async (_, payload) => {
+    try {
+      const a = cloudAuth.makeAuth(cloudConfigPath(), cloudLauncherDir());
+      const r = await a.login(payload.account, payload.password);
+      return Object.assign({ ok: true }, r);
+    } catch (e) { return { ok: false, error: String(e && e.message || e), kind: e && e.kind }; }
+  });
+
+  ipcMain.handle('cloud:logout', async () => {
+    try {
+      const a = cloudAuth.makeAuth(cloudConfigPath(), cloudLauncherDir());
+      return await a.logout();
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('cloud:getProfile', () => {
+    try { return { ok: true, profile: cloudSync.loadLocal(cloudLauncherDir()) }; }
+    catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('cloud:syncNow', async (_, payload) => {
+    try {
+      const a = cloudAuth.makeAuth(cloudConfigPath(), cloudLauncherDir());
+      const cur = a.loadState(cloudLauncherDir());
+      if (!cur.token) return { ok: false, error: '未登录' };
+      const sy = cloudSync.makeSync(cloudConfigPath(), cloudLauncherDir(), cloudGetSettings, cloudGetInstances, cloudApplyProfile);
+      return await sy.syncNow(cur.token, payload || {});
+    } catch (e) { return { ok: false, error: String(e && e.message || e), kind: e && e.kind }; }
+  });
 
   ipcMain.handle('account:loginOffline', async (_, name) => {
     const acc = offlineLogin(name);
