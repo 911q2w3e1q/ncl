@@ -22,6 +22,7 @@ const INVOKE_CHANNELS = new Set([
   'updater:check', 'updater:download', 'updater:apply',
   'shell:openPath', 'shell:openExternal',
   'window:minimize', 'window:maximize', 'window:close',
+  'cloud:status', 'cloud:register', 'cloud:login', 'cloud:logout', 'cloud:syncNow', 'cloud:setUrl', 'cloud:getProfile',
 ]);
 const EVENT_CHANNELS = new Set(['launcher://progress', 'launcher://game-log', 'launcher://game-exit', 'launcher://dl-progress', 'launcher://ms-code', 'launcher://ms-password-status', 'launcher://up-progress', 'launcher://up-available', 'launcher://ai-analysis', 'launcher://game-crashed', 'launcher://ai-local-progress', 'launcher://assets-progress']);
 
