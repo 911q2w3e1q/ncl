@@ -179,7 +179,10 @@ async function fastDownload(sources, dest, opts = {}) {
   const threads = threadOverride > 0 ? Math.min(threadOverride, plan.chunks) : plan.threads;
   const chunk = plan.chunk;
   const chunkCount = plan.chunks;
-  const speeds = rangeSources.map((p) => Math.max(1024, p.speed || 1024)); 
+  const ranked = rangeSources.slice().sort((a, b) => (b.speed || 0) - (a.speed || 0));
+  const speeds = ranked.map((p, i) => Math.max(1024, p.speed || 1024) * (1 + (ranked.length - 1 - i)));
+  const rangeRanked = ranked;
+  const health = rangeRanked.map(() => ({ fails: 0, disabled: false }));
   const tmp = dest + '.part';
   const fh = await fs.promises.open(tmp, 'w+');
   await fh.truncate(total);
@@ -215,8 +218,11 @@ async function fastDownload(sources, dest, opts = {}) {
       const need = end - start + 1;
       let done = false;
       for (let attempt = 0; attempt < retries && !done && !failed; attempt++) {
-        const si = pickSource(speeds, rand);
-        const src = rangeSources[si];
+        const live = health.map((h, i) => h.disabled ? -1 : i).filter((i) => i >= 0);
+        if (!live.length) { failed = true; firstErr = firstErr || new Error('所有分片源均已失效'); break; }
+        const weights = live.map((i) => speeds[i]);
+        const si = live[pickSource(weights, rand)];
+        const src = rangeRanked[si];
         let timer = null;
         try {
           const ac = new AbortController();
@@ -233,13 +239,16 @@ async function fastDownload(sources, dest, opts = {}) {
           await fh.write(buf, 0, buf.length, start);
           const ms = Math.max(1, Date.now() - t0);
           const inst = buf.length / (ms / 1000);
-          speeds[si] = speeds[si] * 0.6 + inst * 0.4; 
+          speeds[si] = speeds[si] * 0.6 + inst * 0.4;
+          health[si].fails = 0;
           completedBytes += need;
           tickBytes += need;
           done = true;
           report(false);
         } catch (e) {
-          speeds[si] = speeds[si] * 0.4; 
+          speeds[si] = speeds[si] * 0.4;
+          health[si].fails++;
+          if (health[si].fails >= 2) health[si].disabled = true;
           if (attempt === retries - 1) { failed = true; firstErr = e; }
         } finally {
           if (timer) clearTimeout(timer);

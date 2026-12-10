@@ -233,10 +233,10 @@ t('check 主流加载器可安装', () => {
   assert.strictEqual(loader.check('1.20.1', 'neoforge').supported, false, 'NeoForge 不支持 1.20.1');
   assert.strictEqual(loader.check('1.20.4', 'neoforge').supported, true);
 });
-t('check 小众加载器识别但不可安装', () => {
+t('check LiteLoader 小众加载器识别且可一键安装', () => {
   const r = loader.check('1.12.2', 'liteloader');
   assert.strictEqual(r.supported, true);
-  assert.strictEqual(r.installable, false);
+  assert.strictEqual(r.installable, true);
   const r2 = loader.check('1.20.1', 'liteloader');
   assert.strictEqual(r2.supported, false);
 });

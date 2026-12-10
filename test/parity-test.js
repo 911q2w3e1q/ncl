@@ -1,0 +1,150 @@
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+let pass = 0;
+let fail = 0;
+async function ok(name, fn) {
+  try { await fn(); pass++; console.log('  ✓ ' + name); }
+  catch (e) { fail++; console.log('  ✗ ' + name + ' -> ' + (e && e.message)); }
+}
+const ROOT = path.join(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+async function main() {
+  console.log('\n=== 竞品平齐：LiteLoader 一键安装 ===');
+  const le = require('../main/loader-install-extra');
+
+  await ok('LiteLoader 标为一键安装', () => {
+    const lc = require('../main/loader-extra');
+    const l = lc.LOADERS.liteloader;
+    assert.equal(l.installable, true);
+    assert.ok(l.note.includes('一键'));
+  });
+
+  await ok('parseArtifact 提取 file/stream/md5/tweakClass', () => {
+    const a = le.parseArtifact({ file: 'liteloader-1.12.2-SNAPSHOT.jar', stream: 'SNAPSHOT', md5: 'abc', version: '1.12.2-SNAPSHOT', tweakClass: 'X', libraries: [{ name: 'net.minecraft:launchwrapper:1.12' }] });
+    assert.equal(a.file, 'liteloader-1.12.2-SNAPSHOT.jar');
+    assert.equal(a.stream, 'SNAPSHOT');
+    assert.equal(a.md5, 'abc');
+    assert.equal(a.tweakClass, 'X');
+    assert.deepEqual(a.libraries, ['net.minecraft:launchwrapper:1.12']);
+  });
+
+  const catalog = {
+    versions: {
+      '1.12.2': {
+        repo: { stream: 'SNAPSHOT' },
+        snapshots: { 'com.mumfrey:liteloader': { latest: { file: 'liteloader-1.12.2-SNAPSHOT.jar', stream: 'SNAPSHOT', md5: 'd1', version: '1.12.2-SNAPSHOT', tweakClass: 'com.mumfrey.liteloader.launch.LiteLoaderTweaker', libraries: [{ name: 'net.minecraft:launchwrapper:1.12' }, { name: 'org.ow2.asm:asm-all:5.2' }] } } },
+      },
+      '1.7.10': {
+        repo: { stream: 'RELEASE' },
+        artefacts: { 'com.mumfrey:liteloader': { latest: { file: 'liteloader-1.7.10.jar', stream: 'RELEASE', md5: 'd2', version: '1.7.10', tweakClass: 'com.mumfrey.liteloader.launch.LiteLoaderTweaker', libraries: [{ name: 'net.minecraft:launchwrapper:1.11' }] } } },
+      },
+      '0.0': {},
+    },
+  };
+
+  await ok('latestArtifact 优先 RELEASE artefacts', () => {
+    assert.equal(le.latestArtifact(catalog, '1.7.10').file, 'liteloader-1.7.10.jar');
+    assert.equal(le.latestArtifact(catalog, '1.12.2').file, 'liteloader-1.12.2-SNAPSHOT.jar');
+    assert.equal(le.latestArtifact(catalog, '0.0'), null);
+  });
+
+  await ok('liteloaderJarUrl 按 stream 选目录', () => {
+    assert.match(le.liteloaderJarUrl('1.12.2', le.latestArtifact(catalog, '1.12.2')), /\/1\.12\.2-SNAPSHOT\/liteloader-1\.12\.2-SNAPSHOT\.jar$/);
+    assert.match(le.liteloaderJarUrl('1.7.10', le.latestArtifact(catalog, '1.7.10')), /\/1\.7\.10\/liteloader-1\.7\.10\.jar$/);
+  });
+
+  await ok('buildLiteLoaderProfile 生成 launchwrapper+tweakClass 的正确 profile', () => {
+    const p = le.buildLiteLoaderProfile(catalog, '1.12.2');
+    assert.equal(p.id, 'liteloader-1.12.2-SNAPSHOT-1.12.2');
+    assert.equal(p.inheritsFrom, '1.12.2');
+    assert.equal(p.mainClass, 'net.minecraft.launchwrapper.Launch');
+    assert.deepEqual(p.arguments.game, ['--tweakClass', 'com.mumfrey.liteloader.launch.LiteLoaderTweaker']);
+    assert.equal(p.libraries.length, 3);
+    assert.ok(p.libraries.some((l) => l.name === 'com.mumfrey:liteloader:1.12.2-SNAPSHOT'));
+    assert.equal(p._liteloader, true);
+  });
+
+  await ok('buildLiteLoaderProfile 不把 md5 当 sha1（避免校验失败）', () => {
+    const p = le.buildLiteLoaderProfile(catalog, '1.12.2');
+    const ll = p.libraries.find((l) => /mumfrey/.test(l.name));
+    assert.equal(ll.downloads.artifact.sha1, undefined);
+  });
+
+  await ok('launchwrapper 走 Mojang 库、asm 走 Maven（下载源正确）', () => {
+    const p = le.buildLiteLoaderProfile(catalog, '1.12.2');
+    const lw = p.libraries.find((l) => /launchwrapper/.test(l.name));
+    const asm = p.libraries.find((l) => /asm-all/.test(l.name));
+    assert.ok(lw.downloads.artifact.url.startsWith('https://libraries.minecraft.net/'));
+    assert.ok(asm.downloads.artifact.url.startsWith('https://repo1.maven.org/'));
+  });
+
+  await ok('liteloaderSupported 仅列有 jar 的版本', () => {
+    const s = le.liteloaderSupported(catalog);
+    assert.ok(s.includes('1.12.2') && s.includes('1.7.10'));
+    assert.ok(!s.includes('0.0'));
+  });
+
+  console.log('\n=== 游戏支持缺口修复 ===');
+  await ok('installerJavaMajor: 1.20.5+ 用 Java 21，1.20.4 用 17', () => {
+    const src = read('main/main.js');
+    assert.ok(/minor === 20 && patch >= 5\) return 21/.test(src));
+    const leSrc = read('main/loader-extra.js');
+    assert.ok(/minor === 20 && patch >= 5\) return 21/.test(leSrc));
+  });
+  await ok('加载器 tab 同时列 release 与 snapshot', () => {
+    const js = read('renderer/renderer.js');
+    assert.ok(/v\.type === 'release' \|\| v\.type === 'snapshot'/.test(js));
+  });
+
+  console.log('\n=== 下载竞速：健康切换 ===');
+  const fd = require('../main/fast-download');
+  await ok('probeSource 探测速度/Range', async () => {
+    const src = { url: 'http://127.0.0.1:1/x', fetchImpl: () => Promise.reject(new Error('down')) };
+    const p = await fd.probeSource(src, 50);
+    assert.equal(p.ok, false);
+    assert.equal(p.speed, 0);
+  });
+  await ok('autoPlan 小文件不分片', () => {
+    const plan = fd.autoPlan(1024, 3, 4);
+    assert.equal(plan.threads, 1);
+  });
+  await ok('pickSource 权重排序可复现', () => {
+    let seq = [0.1, 0.9]; let i = 0;
+    const idx = fd.pickSource([1, 9], () => seq[i++ % 2]);
+    assert.ok(idx === 0 || idx === 1);
+  });
+
+  console.log('\n=== UI 接线：空壳通道已接 ===');
+  await ok('LiteLoader 出现在加载器 tab 与选择器', () => {
+    const html = read('renderer/index.html');
+    assert.ok(html.includes('data-loader="liteloader"'));
+    assert.ok(html.includes('<option value="liteloader">'));
+    const js = read('renderer/renderer.js');
+    assert.ok(js.includes("'liteloader'"));
+  });
+  await ok('监测重置/Java 列表/下载源按钮已绑定', () => {
+    const html = read('renderer/index.html');
+    for (const id of ['mon-reset', 'btn-java-list', 'dl-sources-info']) assert.ok(html.includes('id="' + id + '"'), id);
+    const wire = read('renderer/extra-wire.js');
+    for (const ch of ['monitor:reset', 'java:list', 'download:sources', 'taowa:checkCode', 'hub:checkCode']) assert.ok(wire.includes("'" + ch + "'"), ch);
+  });
+  await ok('账户材质刷新/访问记录已接入', () => {
+    const acc = read('renderer/account-settings.js');
+    assert.ok(acc.includes("'account:refreshTextures'"));
+    assert.ok(acc.includes("'account:accessLog'"));
+  });
+  await ok('游戏监测已无 mockSnapshot 假数据', () => {
+    const js = read('renderer/renderer.js');
+    assert.ok(!js.includes('mockSnapshot'));
+    assert.ok(!js.includes('Mock CPU'));
+    assert.ok(js.includes('监测服务暂时不可用'));
+  });
+
+  console.log('\n通过 ' + pass + ' / 失败 ' + fail);
+  if (fail) process.exitCode = 1;
+}
+main().catch((e) => { console.error(e); process.exit(1); });

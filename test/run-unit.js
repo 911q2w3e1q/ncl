@@ -36,6 +36,7 @@ const UNIT = [
   'resume-download-test.js',
   'download-proxy-test.js',
   'ui-wire-test.js',
+  'parity-test.js',
 ];
 
 let pass = 0, fail = 0;

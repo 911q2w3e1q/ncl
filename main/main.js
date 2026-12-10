@@ -1700,7 +1700,7 @@ const QUILT_META = 'https://meta.quiltmc.org/v3';
 const QUILT_MAVEN = 'https://maven.quiltmc.org/repository/release';
 
 const QUILT_INSTALLER_VER = '0.15.1';
-const LOADER_LABELS = { fabric: 'Fabric', forge: 'Forge', neoforge: 'NeoForge', quilt: 'Quilt', optifine: 'OptiFine', legacyfabric: 'Legacy Fabric', cleanroom: 'Cleanroom' };
+const LOADER_LABELS = { fabric: 'Fabric', forge: 'Forge', neoforge: 'NeoForge', quilt: 'Quilt', optifine: 'OptiFine', legacyfabric: 'Legacy Fabric', cleanroom: 'Cleanroom', liteloader: 'LiteLoader' };
 
 function sortVersionsDesc(vers) {
   const key = (v) => {
@@ -1725,7 +1725,9 @@ function installerJavaMajor(mcVersion) {
   const legacy = s.match(/^1\.(\d+)(?:\.(\d+))?$/);
   if (legacy) {
     const minor = parseInt(legacy[1], 10);
+    const patch = parseInt(legacy[2] || '0', 10);
     if (minor >= 21) return 21;
+    if (minor === 20 && patch >= 5) return 21;
     if (minor >= 18) return 17;
     if (minor === 17) return 16;
     return 8;
@@ -1921,10 +1923,26 @@ async function installOptiFine(mc, onProgress, wantVersion = '') {
   return { id: mc, mod: jarName, path: dest, message: `OptiFine ${ver} 已放入 mods 目录` };
 }
 
+async function installLiteLoader(mc, onProgress, wantVersion = '') {
+  onProgress({ stage: 'loader', message: `获取 LiteLoader ${mc} 版本信息…`, percent: 5, speed: 0 });
+  const catalog = await loaderInstallExtra.fetchLiteLoaderCatalog(fetchJSON);
+  if (!catalog) throw new Error('无法获取 LiteLoader 版本清单（镜像不可用）');
+  const profile = loaderInstallExtra.buildLiteLoaderProfile(catalog, mc);
+  if (!profile) throw new Error(`LiteLoader 不支持 ${mc}，或该版本官方源已失效`);
+  const vdir = path.join(paths().versions, profile.id);
+  ensureDir(vdir);
+  saveJSON(path.join(vdir, `${profile.id}.json`), profile);
+  const result = await installVersion(profile.id, onProgress);
+  result.id = profile.id;
+  result.message = `LiteLoader ${profile.id} 已安装（启动器会自动带 tweakClass 启动）`;
+  return result;
+}
+
 async function installLoader(kind, mc, onProgress, wantVersion = '') {
   if (!LOADER_LABELS[kind]) throw new Error(`未知的模组加载器：${kind}`);
   if (kind === 'fabric') throw new Error('Fabric 请使用独立的安装流程');
   if (kind === 'optifine') return await installOptiFine(mc, onProgress, wantVersion);
+  if (kind === 'liteloader') return await installLiteLoader(mc, onProgress, wantVersion);
   const latest = {
     forge: async () => (await listForgeVersions(mc))[0],
     neoforge: async () => neoforgeForMC(mc, await listNeoForgeAll())[0],
@@ -3971,6 +3989,11 @@ function registerIPC() {
       } else if (loader === 'optifine' || loader === 'legacyfabric' || loader === 'cleanroom') {
         versions = await loaderInstallExtra.listVersions(loader, mc, fetchJSON);
         return { ok: true, versions };
+      } else if (loader === 'liteloader') {
+        const catalog = await loaderInstallExtra.fetchLiteLoaderCatalog(fetchJSON);
+        const supported = catalog ? loaderInstallExtra.liteloaderSupported(catalog) : [];
+        versions = supported.includes(mc) ? ['latest'] : [];
+        return { ok: true, versions, note: versions.length ? '' : '该版本的 LiteLoader 官方源已失效，需手动安装' };
       } else {
         return { ok: false, error: `未知的模组加载器：${loader}` };
       }
@@ -3986,7 +4009,12 @@ function registerIPC() {
     const token = beginInstall(loader);
     try {
       const id = await installLoader(loader, mc, (p) => { if (win) win.webContents.send('launcher://progress', p); }, version);
-      return { ok: true, id };
+      let verify = null;
+      try {
+        const ic = await runIntegrityCheck(typeof id === 'string' ? id : (id && id.id) || mc, { deep: true, repair: false });
+        verify = ic ? { ok: !!ic.ok, missing: ic.missing || 0, corrupted: ic.corrupted || 0, checked: ic.checked || 0 } : null;
+      } catch (e) { verify = { ok: false, error: e.message }; }
+      return { ok: true, id, verify };
     } catch (e) {
       if (e && e.cancelled) {
         if (win) win.webContents.send('launcher://progress', { stage: 'cancelled', message: '已取消安装', percent: 0, speed: 0 });

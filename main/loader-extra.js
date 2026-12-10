@@ -1,13 +1,16 @@
 
 function requiredJava(mcVersion) {
-  const v = String(mcVersion || '').match(/(\d+)\.(\d+)/);
+  const s = String(mcVersion || '');
+  const v = s.match(/(\d+)\.(\d+)(?:\.(\d+))?/);
   if (!v) return 8;
   const major = Number(v[1]);
   const minor = Number(v[2]);
-  if (major > 1) return 21;            
-  if (major === 1 && minor >= 21) return 21;
-  if (major === 1 && minor >= 18) return 17;
-  if (major === 1 && minor >= 13) return 17; 
+  const patch = Number(v[3] || 0);
+  if (major > 1) return 21;
+  if (minor >= 21) return 21;
+  if (minor === 20 && patch >= 5) return 21;
+  if (minor >= 18) return 17;
+  if (minor >= 13) return 17;
   return 8;
 }
 
@@ -17,7 +20,7 @@ const LOADERS = {
   neoforge: { label: 'NeoForge', min: '1.20.2', max: null, installable: true, note: 'Forge 社区分支，1.20.2+ 可用' },
   quilt: { label: 'Quilt', min: '1.14', max: null, installable: true, note: 'Fabric 分支，兼容大部分 Fabric 模组' },
   optifine: { label: 'OptiFine', min: '1.7', max: '1.21', installable: true, note: '画质与帧数优化；自动下载并放入 mods 目录' },
-  liteloader: { label: 'LiteLoader', min: '1.7', max: '1.12.2', installable: false, note: '仅老版本；官方源不可用，需手动安装' },
+  liteloader: { label: 'LiteLoader', min: '1.7', max: '1.12.2', installable: true, note: '老版本轻量加载器；1.8.9~1.12.2 的可用版本支持一键安装' },
   cleanroom: { label: 'Cleanroom', min: '1.12.2', max: '1.12.2', installable: true, note: 'Forge 1.12.2 分支；NCL 可一键安装' },
   legacyfabric: { label: 'Legacy Fabric', min: '1.6', max: '1.13', installable: true, note: '老版本 Fabric；NCL 可一键安装' },
 };

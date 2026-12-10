@@ -307,6 +307,28 @@
       if (r && r.ok) status((r.valid ? '✓ 有效：' : '✗ 无效：') + (r.reason || ''), r.valid ? 'ok' : 'err');
       else status('检测失败', 'err');
     };
+    $('as-refresh-textures').onclick = async () => {
+      const a = current(); if (!a) return;
+      status('正在刷新材质…');
+      try {
+        const r = await ctx.api('account:refreshTextures', a.id);
+        if (r && r.ok !== false) { await ctx.refresh(); status('材质已重新拉取', 'ok'); }
+        else status((r && r.error) || '刷新失败', 'err');
+      } catch (e) { status('刷新失败：' + e.message, 'err'); }
+    };
+    $('as-access-log').onclick = async () => {
+      const a = current(); if (!a) return;
+      try {
+        const r = await ctx.api('account:accessLog', a.id);
+        const log = (r && r.log) || [];
+        if (!log.length) return status('该账户暂无访问记录', 'ok');
+        const lines = log.slice(-12).reverse().map((x) => {
+          const t = x.time ? new Date(x.time).toLocaleString('zh-CN') : '—';
+          return t + ' · ' + (x.result || x.action || '') + (x.versionId ? ' · ' + x.versionId : '');
+        });
+        window.alert(lines.join('\n'));
+      } catch (e) { status('读取失败：' + e.message, 'err'); }
+    };
     $('as-relogin').onclick = async () => {
       const a = current(); if (!a) return;
       status('正在刷新令牌…');

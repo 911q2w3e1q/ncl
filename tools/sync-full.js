@@ -23,12 +23,28 @@ const IGNORE = [
 ];
 
 function gh(args, input) {
-  const out = execFileSync('gh', args, {
-    input: input || '',
-    encoding: 'utf8',
-    maxBuffer: 128 * 1024 * 1024,
-  });
-  return out.trim() ? JSON.parse(out) : null;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    try {
+      const out = execFileSync('gh', args, {
+        input: input || '',
+        encoding: 'utf8',
+        maxBuffer: 128 * 1024 * 1024,
+      });
+      return out.trim() ? JSON.parse(out) : null;
+    } catch (e) {
+      lastErr = e;
+      const msg = String((e && e.stderr) || e.message || '');
+      if (/TLS handshake timeout|ECONNRESET|ETIMEDOUT|rate limit|secondary rate|Server Error|HTTP 5\d\d|bad gateway/i.test(msg) && attempt < 8) {
+        const wait = Math.min(8000, 800 * attempt);
+        console.error(`  API 重试 ${attempt}/8（${wait}ms）: ${msg.slice(0, 80)}`);
+        execFileSync('sleep', [String(wait / 1000)]);
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
 }
 
 function walk(dir, base, out) {

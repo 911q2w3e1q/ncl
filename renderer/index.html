@@ -231,6 +231,7 @@
               <option value="neoforge">NeoForge</option>
             </select>
           </div>
+          <button class="btn-ghost btn-sm" id="dl-sources-info" type="button" title="查看当前可用的下载源">下载源</button>
           <button class="btn-ghost btn-sm tool-entry" data-tool-open="v15loader" type="button" title="查看各 MC 版本能用哪些加载器">加载器兼容</button>
           <button class="btn-ghost btn-sm" id="dl-import" title="导入本地文件：用于 Modrinth 上没有的内容（如 CurseForge 独占模组 / 整合包），从网页下载后选择文件即可；整合包 zip 会自动解析安装">导入本地文件</button>
         </div>
@@ -2244,6 +2245,7 @@ SOFTWARE.</p>
           </div>
           <div class="monitor-actions">
             <span class="monitor-badge off" id="mon-status">未开始监测</span>
+            <button class="btn-ghost btn-sm" id="mon-reset">重置统计</button>
             <button class="btn" id="mon-refresh">刷新</button>
           </div>
         </div>
@@ -2339,6 +2341,10 @@ SOFTWARE.</p>
         <button class="mtab" data-loader="forge">Forge</button>
         <button class="mtab" data-loader="neoforge">NeoForge</button>
         <button class="mtab" data-loader="quilt">Quilt</button>
+        <button class="mtab" data-loader="optifine">OptiFine</button>
+        <button class="mtab" data-loader="legacyfabric">Legacy Fabric</button>
+        <button class="mtab" data-loader="cleanroom">Cleanroom</button>
+        <button class="mtab" data-loader="liteloader">LiteLoader</button>
         <input type="search" id="dl-loader-search" placeholder="搜索加载器版本…" />
       </div>
       <div class="modal-body" id="dl-loader-list"><div class="dl-empty">加载中…</div></div>
@@ -2505,6 +2511,8 @@ SOFTWARE.</p>
             <div class="as-row as-wrap">
               <button class="btn-ghost btn-sm" id="as-duplicate">快速复制</button>
               <button class="btn-ghost btn-sm" id="as-check-status">状态检测</button>
+              <button class="btn-ghost btn-sm" id="as-refresh-textures">刷新材质</button>
+              <button class="btn-ghost btn-sm" id="as-access-log">访问记录</button>
               <button class="btn-ghost btn-sm" id="as-relogin">刷新令牌</button>
               <button class="btn-ghost btn-sm" id="as-clear-token">退出登录 / 清除令牌</button>
               <button class="btn-ghost btn-sm danger" id="as-delete">删除账户</button>
@@ -2568,6 +2576,10 @@ SOFTWARE.</p>
               <option value="forge">Forge</option>
               <option value="neoforge">NeoForge</option>
               <option value="quilt">Quilt</option>
+              <option value="optifine">OptiFine</option>
+              <option value="legacyfabric">Legacy Fabric</option>
+              <option value="cleanroom">Cleanroom</option>
+              <option value="liteloader">LiteLoader</option>
               <option value="vanilla">原版（切换回纯净版）</option>
             </select>
             <input type="text" id="set-loader-mc" placeholder="MC 版本，如 1.20.1" />
@@ -2593,6 +2605,7 @@ SOFTWARE.</p>
             <span class="field-label">Java</span>
             <div class="java-row">
               <span class="java-status" id="set-java-status">将自动匹配 / 下载</span>
+              <button class="btn-ghost btn-sm" id="btn-java-list">已装 Java</button>
               <button class="btn-ghost btn-sm" id="btn-pick-java">手动选择</button>
             </div>
           </label>
@@ -3006,6 +3019,7 @@ SOFTWARE.</p>
   <script src="../main/dl-schema.js"></script>
   <script src="skin-render.js"></script>
   <script src="account-settings.js"></script>
+  <script src="extra-wire.js"></script>
   <script src="cloud-settings.js"></script>
   <script src="cleaner-settings.js"></script>
   <script src="ai-panel.js"></script>

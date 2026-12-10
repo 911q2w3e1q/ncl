@@ -2179,8 +2179,8 @@ function bindUpdateModal() {
 
 let verTab = 'installed';
 let verSearch = '';
-const LOADER_TABS = ['fabric', 'forge', 'neoforge', 'quilt', 'optifine', 'legacyfabric', 'cleanroom'];
-const LOADER_LABELS = { fabric: 'Fabric', forge: 'Forge', neoforge: 'NeoForge', quilt: 'Quilt', optifine: 'OptiFine', legacyfabric: 'Legacy Fabric', cleanroom: 'Cleanroom' };
+const LOADER_TABS = ['fabric', 'forge', 'neoforge', 'quilt', 'optifine', 'legacyfabric', 'cleanroom', 'liteloader'];
+const LOADER_LABELS = { fabric: 'Fabric', forge: 'Forge', neoforge: 'NeoForge', quilt: 'Quilt', optifine: 'OptiFine', legacyfabric: 'Legacy Fabric', cleanroom: 'Cleanroom', liteloader: 'LiteLoader' };
 let loaderCatalogCache = null;
 async function getLoaderCatalog() {
   if (!loaderCatalogCache) {
@@ -2246,7 +2246,7 @@ async function loadVerList() {
     const catMap = catalog[verTab] || {};
     const installedMC = loaderInstalledMC(verTab);
     list = manifestCache.versions
-      .filter((v) => v.type === 'release')
+      .filter((v) => v.type === 'release' || v.type === 'snapshot')
       .slice(0, 400)
       .map((v) => ({
         ...v,
@@ -3311,7 +3311,7 @@ async function dlLoaderRender() {
   dlLoader.versions = allVersions;
   const list = search ? allVersions.filter((v) => String(v).includes(search)) : allVersions;
   if (!list.length) {
-    box.innerHTML = '<div class="dl-empty">该游戏版本暂无可用的加载器版本</div>';
+    box.innerHTML = `<div class="dl-empty">${esc(r.note || '该游戏版本暂无可用的加载器版本')}</div>`;
     return;
   }
   box.innerHTML = '';
@@ -6938,37 +6938,6 @@ function mockNbtDiff(a, b) {
   const APIM = window.cube ? (ch, ...a) => window.cube.invoke(ch, ...a) : api;
   let timer = null;
   let busy = false;
-  let mockTick = 0;
-
-  function mockSnapshot() {
-    mockTick++;
-    const t = mockTick;
-    const cpu = 18 + Math.round(Math.sin(t / 3) * 9 + Math.random() * 6);
-    const gpu = 41 + Math.round(Math.sin(t / 4 + 1) * 15 + Math.random() * 8);
-    const mem = 56 + Math.round(Math.sin(t / 6) * 4);
-    const procs = [
-      { pid: 4820, name: 'javaw.exe', cpu: 32.5, memMB: 2048, gpu: 55, gpuMemMB: 1204, isGame: true, isTracked: true },
-      { pid: 4912, name: 'java.exe', cpu: 4.2, memMB: 512, gpu: null, gpuMemMB: null, isGame: true, isTracked: false },
-    ];
-    const gameMem = procs.reduce((s, p) => s + p.memMB, 0);
-    return {
-      ok: true,
-      platform: 'win32',
-      global: {
-        cpu: { percent: Math.max(0, cpu), cores: 8, model: 'Mock CPU' },
-        gpu: { percent: gpu, memUsedMB: 2048, memTotalMB: 8192, source: 'nvidia-smi' },
-        memory: { totalMB: 16384, usedMB: Math.round(16384 * mem / 100), freeMB: Math.round(16384 * (100 - mem) / 100), percent: mem },
-      },
-      game: { processCount: procs.length, totalMemMB: gameMem, totalCpu: 36.7, totalGpu: 55, processes: procs },
-      history: {
-        cpu: Array.from({ length: 40 }, (_, i) => Math.max(0, 24 + Math.round(Math.sin((i + t) / 3) * 12 + Math.sin(i / 1.3) * 5))),
-        gpu: Array.from({ length: 40 }, (_, i) => Math.max(0, 55 + Math.round(Math.sin((i + t) / 4) * 22 + Math.cos(i / 1.7) * 8))),
-        mem: Array.from({ length: 40 }, (_, i) => 57 + Math.round(Math.sin((i + t) / 7) * 5)),
-        gameMem: Array.from({ length: 40 }, (_, i) => Math.max(0, 2100 + Math.round(Math.sin(i / 3.5) * 550 + Math.cos(i / 1.4) * 220))),
-      },
-    };
-  }
-
   function sparkline(el, values, color) {
     if (!el || !values || !values.length) { if (el) el.innerHTML = ''; return; }
     const w = 200, h = 26;
@@ -7053,9 +7022,14 @@ function mockNbtDiff(a, b) {
     if (busy) return;
     busy = true;
     try {
-      let snap = await APIM('monitor:snapshot');
-      if (!snap || !snap.ok) snap = mockSnapshot();
+      const snap = await APIM('monitor:snapshot');
       const badge = $('mon-status');
+      if (!snap || !snap.ok) {
+        badge.textContent = '读取失败 · ' + ((snap && snap.error) || '监测服务不可用');
+        badge.classList.add('off');
+        $('mon-procs').innerHTML = '<div class="monitor-empty">监测服务暂时不可用，请稍后重试。</div>';
+        return;
+      }
       badge.textContent = '监测中 · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
       badge.classList.remove('off');
       const g = snap.global || {};
@@ -7094,3 +7068,5 @@ function mockNbtDiff(a, b) {
   const rb = $('mon-refresh');
   if (rb) rb.onclick = () => refreshM();
 })();
+
+if (window.NCLExtraWire) window.NCLExtraWire.init(api, toast);

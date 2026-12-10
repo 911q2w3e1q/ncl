@@ -17,7 +17,7 @@ const fakeFetch = async (url) => {
   ok('OptiFine 属于一键安装', le.isOneClick('optifine'));
   ok('Legacy Fabric 属于一键安装', le.isOneClick('legacyfabric'));
   ok('Cleanroom 属于一键安装', le.isOneClick('cleanroom'));
-  ok('LiteLoader 不属于一键安装', le.isOneClick('liteloader') === false);
+  ok('LiteLoader 属于一键安装', le.isOneClick('liteloader'));
   ok('Fabric 不占用额外安装', le.isOneClick('fabric') === false);
 
   const url = await le.optiFineInstallerUrl('optifine', '1.20.1', 'HD_U_I6', fakeFetch);
@@ -42,7 +42,7 @@ const fakeFetch = async (url) => {
 
   ok('loader-extra 标记 OptiFine 可装', loaderExtra.check('1.20.1', 'optifine').installable === true);
   ok('loader-extra 标记 Legacy Fabric 可装', loaderExtra.check('1.12.2', 'legacyfabric').installable === true);
-  ok('loader-extra 保持 LiteLoader 手动', loaderExtra.check('1.12.2', 'liteloader').installable === false);
+  ok('loader-extra 标记 LiteLoader 可装', loaderExtra.check('1.12.2', 'liteloader').installable === true);
   ok('loader-extra 支持 MC 1.6 Legacy Fabric', loaderExtra.check('1.6.4', 'legacyfabric').supported);
 
   console.log('\n' + pass + ' 项通过 ✔');
