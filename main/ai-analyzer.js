@@ -5,7 +5,7 @@ const os = require('os');
 const { analyzeByRules } = require('./ai-rules');
 
 const AI_DEFAULTS = {
-  enabled: false,
+  enabled: true,
   mode: 'cloud',
   baseUrl: 'https://api.openai.com/v1',
   apiKey: '',
@@ -29,8 +29,7 @@ function normalizeAiConfig(raw) {
   c.temperature = Number.isFinite(+c.temperature) ? Math.max(0, Math.min(2, +c.temperature)) : AI_DEFAULTS.temperature;
   c.maxTokens = Math.max(256, Math.min(8000, parseInt(c.maxTokens, 10) || AI_DEFAULTS.maxTokens));
   
-  const usable = c.mode === 'local' ? !!c.localModelId : !!c.apiKey;
-  c.enabled = input.enabled === undefined ? usable : (!!input.enabled && usable);
+  c.enabled = input.enabled === undefined ? AI_DEFAULTS.enabled : !!input.enabled;
   c.autoAnalyze = input.autoAnalyze === undefined ? AI_DEFAULTS.autoAnalyze : !!input.autoAnalyze;
   return c;
 }
@@ -300,6 +299,20 @@ function parseLooseText(text) {
   };
 }
 
+function fallbackRuleAnalysis(crashCtx, cfg, reason) {
+  const rule = analyzeByRules(crashCtx);
+  const analysis = normalizeAnalysis({
+    summary: rule.summary || '已用内置规则引擎完成本地诊断（无需联网或 API Key）',
+    confidence: rule.matched ? 'medium' : 'low',
+    causes: rule.causes,
+    solutions: rule.solutions,
+    actions: rule.actions,
+  }, reason || '');
+  analysis.source = 'rules';
+  analysis.tip = '配置 API Key 或本地模型可获得更详细的 AI 分析；当前结果来自内置免 Key 规则引擎。';
+  return { ok: true, analysis, degraded: true, engine: 'rules' };
+}
+
 async function analyzeCrash(cfgIn, ctx, localRunner) {
   const cfg = normalizeAiConfig(cfgIn);
   const crashCtx = collectCrashContext(ctx);
@@ -308,25 +321,27 @@ async function analyzeCrash(cfgIn, ctx, localRunner) {
   let content;
   if (cfg.mode === 'local') {
     if (!cfg.localModelId) {
-      return { ok: false, error: '尚未选择本地模型，请先在「设置 → 启动器 → AI 报错分析」中选择并下载一个本地模型' };
+      return fallbackRuleAnalysis(crashCtx, cfg, '尚未选择本地模型，已改用内置规则引擎');
     }
     if (typeof localRunner !== 'function') {
-      return { ok: false, error: '本地模型推理通道不可用' };
+      return fallbackRuleAnalysis(crashCtx, cfg, '本地模型推理通道不可用，已改用内置规则引擎');
     }
     try {
       content = await localRunner(cfg, messages);
     } catch (e) {
-      return { ok: false, error: e.message || String(e) };
+      return fallbackRuleAnalysis(crashCtx, cfg, `本地模型推理失败（${e.message || String(e)}），已改用内置规则引擎`);
     }
   } else {
     if (!cfg.apiKey) {
-      return { ok: false, error: '尚未配置 AI 接口，请先在「设置 → 启动器 → AI 报错分析」中填写 API Key，或改用本地模型' };
+      return fallbackRuleAnalysis(crashCtx, cfg, '尚未配置 API Key，已改用内置规则引擎');
     }
-    if (!cfg.baseUrl) return { ok: false, error: 'AI 接口地址无效' };
+    if (!cfg.baseUrl) {
+      return fallbackRuleAnalysis(crashCtx, cfg, 'AI 接口地址无效，已改用内置规则引擎');
+    }
     try {
       content = await callModel(cfg, messages);
     } catch (e) {
-      return { ok: false, error: e.message || String(e) };
+      return fallbackRuleAnalysis(crashCtx, cfg, `AI 接口调用失败（${e.message || String(e)}），已改用内置规则引擎`);
     }
   }
 
@@ -409,4 +424,5 @@ module.exports = {
   analyzeCrash,
   testConnection,
   normalizeAnalysis,
+  fallbackRuleAnalysis,
 };

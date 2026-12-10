@@ -1916,7 +1916,7 @@ SOFTWARE.</p>
       <div id="page-online-taowa" class="tw-wrap">
         <div class="on-mode-note">
           陶瓦联机兼容基于 <b>EasyTier P2P</b> + <b>Scaffolding</b> 协议，可与 HMCL / PCL CE / FCL 的陶瓦联机互通。
-          首次使用需要在下方安装 EasyTier 组件（约 31 MB）。
+          首次使用点击「一键安装组件」即可自动安装 EasyTier（约 31 MB）。
         </div>
         <div class="on-card" style="margin-bottom:14px;">
           <div class="on-card-head">
@@ -1930,8 +1930,11 @@ SOFTWARE.</p>
             <span>自定义组件目录（可选，放过 easytier-core / easytier-cli 的文件夹）</span>
             <input type="text" id="tw-bin-dir" placeholder="留空则自动查找随包组件" />
           </div>
-          <button class="tw-btn ghost" id="tw-bin-save">保存目录</button>
-          <div class="tw-msg" id="tw-bin-msg">未安装时：下载 easytier-windows-x86_64 压缩包，把 easytier-core.exe 与 easytier-cli.exe 放到 NCL 目录的 easytier 文件夹，或在此指定目录。</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="tw-btn ghost" id="tw-bin-install">一键安装组件</button>
+            <button class="tw-btn ghost" id="tw-bin-save">保存目录</button>
+          </div>
+          <div class="tw-msg" id="tw-bin-msg">点击「一键安装组件」自动下载约 31 MB 的 EasyTier 组件并安装；也可手动把 easytier-core / easytier-cli 放到下方目录。</div>
         </div>
 
         <div class="on-card">
@@ -2011,8 +2014,11 @@ SOFTWARE.</p>
             <span>自定义组件目录（可选，放过 easytier-core / easytier-cli 的文件夹）</span>
             <input type="text" id="hub-bin-dir" placeholder="留空则自动查找随包组件" />
           </div>
-          <button class="tw-btn ghost" id="hub-bin-save">保存目录</button>
-          <div class="tw-msg" id="hub-bin-msg">未安装时：把 easytier-core.exe 与 easytier-cli.exe 放到 NCL 目录的 easytier 文件夹，或在此指定目录。</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="tw-btn ghost" id="hub-bin-install">一键安装组件</button>
+            <button class="tw-btn ghost" id="hub-bin-save">保存目录</button>
+          </div>
+          <div class="tw-msg" id="hub-bin-msg">点击「一键安装组件」自动下载并安装 EasyTier 组件；也可手动把 easytier-core / easytier-cli 放到下方目录。</div>
         </div>
 
         <div class="on-card">

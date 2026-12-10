@@ -24,6 +24,7 @@ const wikiProbe = require('./wiki-probe');
 const onlineTunnel = require('./online-tunnel');
 const scaffolding = require('./scaffolding');
 const easyTier = require('./easytier');
+const easyTierDownload = require('./easytier-download');
 const hubP2p = require('./hub-p2p');
 const msLoginWindow = require('./ms-login-window');
 const internalBrowser = require('./internal-browser');
@@ -965,7 +966,7 @@ function publicAccounts(d) {
   };
 }
 
-const DEFAULT_GLOBAL_SETTINGS = { memory: 2048, javaPath: '', width: 854, height: 480, fullscreen: false, jvmArgs: '', isolation: true, serverAddress: '', mirror: false, accent: 'pink', background: '', backgroundName: '', gameRoot: '', gameRootPrev: '', autoInstallPrereq: false, ai: { ...aiAnalyzer.AI_DEFAULTS }, dl: dlSchema.buildDefaults() };
+const DEFAULT_GLOBAL_SETTINGS = { memory: 2048, javaPath: '', width: 854, height: 480, fullscreen: false, jvmArgs: '', isolation: true, serverAddress: '', mirror: false, accent: 'pink', background: '', backgroundName: '', gameRoot: '', gameRootPrev: '', autoInstallPrereq: false, easyTierBinDir: '', ai: { ...aiAnalyzer.AI_DEFAULTS }, dl: dlSchema.buildDefaults() };
 function loadSettings() {
   const s = loadJSON(settingsPath(), {
     selectedVersionId: null,
@@ -975,6 +976,7 @@ function loadSettings() {
   });
   s.global = { ...DEFAULT_GLOBAL_SETTINGS, ...(s.global || {}) };
   s.global.ai = { ...aiAnalyzer.AI_DEFAULTS, ...(s.global.ai || {}) };
+  try { if (s.global.easyTierBinDir) easyTier.setBinDir(s.global.easyTierBinDir); } catch {}
   if (!Array.isArray(s.perVersion) && typeof s.perVersion !== 'object') s.perVersion = {};
   if (!s.perVersion) s.perVersion = {};
   s.global.dl = dlSchema.normalize(s.global.dl);
@@ -996,6 +998,12 @@ function currentDl() {
 function saveSettings(s) {
   saveJSON(settingsPath(), s);
   try { _dlCache = dlSchema.normalize(s && s.global && s.global.dl); } catch { _dlCache = null; }
+}
+function persistEasyTierBinDir(dir) {
+  const s = loadSettings();
+  s.global.easyTierBinDir = String(dir || '');
+  const p = settingsPath();
+  saveJSON(p, s);
 }
 
 function instancesPath() { return path.join(paths().launcher, 'instances.json'); }
@@ -2406,7 +2414,7 @@ function watchGameExit(proc, onLog, exitOpts) {
           });
         } catch {  }
         const cfg = getAiConfig();
-        const autoAi = !!(cfg.enabled && cfg.autoAnalyze);
+        const autoAi = cfg.autoAnalyze !== false;
         if (win) win.webContents.send('launcher://game-crashed', {
           code, signal, autoAnalyze: autoAi, report, diagnosis,
           logTail: String(lastGameLog || '').slice(-8000),
@@ -2770,13 +2778,26 @@ async function installCfFromDir(manifestJson, extractDir, onProgress, apiKey, pr
 
   const loaderType = manifest.loaderType, loaderVer = manifest.loaderVer;
   let fabricVersionId = null;
+  let loaderVersionId = null;
   let loaderNote = '';
-  if (loaderType === 'fabric' && mc) {
+  const loaderKey = String(loaderType || '').toLowerCase().replace(/[^a-z]/g, '');
+  const AUTO_LOADERS = { fabric: 1, forge: 1, neoforge: 1, quilt: 1, legacyfabric: 1, cleanroom: 1 };
+  if (mc && AUTO_LOADERS[loaderKey]) {
+    onProgress({ stage: 'loader', message: `自动安装整合包所需加载器 ${loaderKey} ${loaderVer || ''}…`, percent: 0, speed: 0 });
     try {
-      const installedId = await installFabric(mc, onProgress, loaderVer, { targetGameDir: gameDir });
-      fabricVersionId = (typeof installedId === 'string' && installedId) ? installedId : `fabric-loader-${loaderVer}-${mc}`;
+      if (loaderKey === 'fabric') {
+        const installedId = await installFabric(mc, onProgress, loaderVer, { targetGameDir: gameDir });
+        fabricVersionId = (typeof installedId === 'string' && installedId) ? installedId : `fabric-loader-${loaderVer}-${mc}`;
+        loaderVersionId = fabricVersionId;
+      } else {
+        const want = (typeof loaderVer === 'string' || typeof loaderVer === 'number') ? String(loaderVer).trim() : '';
+        const installed = await installLoader(loaderKey, mc, onProgress, want);
+        const id = typeof installed === 'string' ? installed : (installed && installed.id);
+        if (id) loaderVersionId = id;
+        else loaderNote = `加载器 ${loaderKey} 安装器已运行，但未识别新版本 ID，请到版本页确认后启动`;
+      }
     } catch (e) {
-      throw new Error(`整合包所需的 Fabric ${loaderVer} 安装失败，已中止：${e.message}`);
+      throw new Error(`整合包所需的 ${loaderKey} ${loaderVer || ''} 自动安装失败，已中止：${e.message}`);
     }
   } else if (loaderType) {
     loaderNote = `该整合包需要 ${loaderType} ${loaderVer}，NCL 暂不支持自动安装该加载器，请到版本页手动安装后再启动`;
@@ -2813,7 +2834,7 @@ async function installCfFromDir(manifestJson, extractDir, onProgress, apiKey, pr
   const overridesDir = path.join(extractDir, manifest.overridesName);
   if (exists(overridesDir)) await copyDirAsync(overridesDir, gameDir);
 
-  return { fabricVersionId, loaderNote, failedRequired, failedOptional, failedFiles: failedRequired + failedOptional, totalFiles: files.length };
+  return { fabricVersionId, loaderVersionId, loaderNote, failedRequired, failedOptional, failedFiles: failedRequired + failedOptional, totalFiles: files.length };
 }
 
 async function installCurseModpack(payload, onProgress) {
@@ -2986,6 +3007,12 @@ async function installModpack(payload, onProgress) {
       createdTarget = target;
       const r = await installCfFromDir(manifest, extractDir, onProgress, apiKey, '', target.gameDir);
       if (r && r.failedRequired > 0) throw new Error(`整合包有 ${r.failedRequired}/${r.totalFiles} 个必需文件下载失败，已中止安装`);
+      const boundVersion = r && (r.loaderVersionId || r.fabricVersionId);
+      if (boundVersion) {
+        const insts = loadInstances();
+        const inst = insts.list && insts.list.find((x) => x && x.id === target.id);
+        if (inst) { inst.versionId = boundVersion; saveInstances(insts); }
+      }
       installOk = true;
       const optNote = (r && r.failedOptional > 0) ? `（${r.failedOptional} 个可选文件缺失）` : '';
       onProgress({ stage: 'done', message: `整合包 ${path.basename(packPath)} 安装完成${optNote}`, percent: 100, speed: 0 });
@@ -3008,6 +3035,7 @@ async function installModpack(payload, onProgress) {
     createdTarget = target;
     const gameDir = target.gameDir;
     let fabricVersionId = null;
+    let loaderVersionId = null;
     const fabricLoader = deps['fabric-loader'];
     if (fabricLoader && mc) {
       fabricVersionId = `fabric-loader-${fabricLoader}-${mc}`;
@@ -3016,11 +3044,29 @@ async function installModpack(payload, onProgress) {
         const installedId = await installFabric(mc, onProgress, fabricLoader, { targetGameDir: gameDir });
         fabricVersionId = (typeof installedId === 'string' && installedId) ? installedId : fabricVersionId;
       }
+      loaderVersionId = fabricVersionId;
     }
-    if (fabricVersionId) {
+    const OTHER_LOADER_KEYS = ['neoforge-loader', 'forge-loader', 'quilt-loader', 'legacyfabric-loader'];
+    if (!loaderVersionId && mc) {
+      for (const depKey of OTHER_LOADER_KEYS) {
+        const lv = deps[depKey];
+        if (!lv) continue;
+        const kind = depKey.replace(/-loader$/, '');
+        onProgress({ stage: 'loader', message: `安装整合包所需加载器 ${kind} ${lv}`, percent: 0, speed: 0 });
+        try {
+          const installed = await installLoader(kind, mc, onProgress, String(lv));
+          const id = typeof installed === 'string' ? installed : (installed && installed.id);
+          if (id) { loaderVersionId = id; break; }
+        } catch (e) {
+          throw new Error(`整合包所需的 ${kind} ${lv} 自动安装失败，已中止：${e.message}`);
+        }
+      }
+    }
+    const boundVersion = loaderVersionId || fabricVersionId;
+    if (boundVersion) {
       const insts = loadInstances();
       const inst = insts.list && insts.list.find((x) => x && x.id === target.id);
-      if (inst) { inst.versionId = fabricVersionId; saveInstances(insts); }
+      if (inst) { inst.versionId = boundVersion; saveInstances(insts); }
     }
     const files = index.files || [];
     let done = 0;
@@ -4258,8 +4304,31 @@ function registerIPC() {
 
   ipcMain.handle('taowa:setBinDir', (_, payload) => {
     try {
-      easyTier.setBinDir(payload && payload.dir);
+      const dir = (payload && payload.dir) || '';
+      easyTier.setBinDir(dir);
+      persistEasyTierBinDir(dir);
       return { ok: true, bin: easyTier.binInfo() };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('easytier:install', async () => {
+    try {
+      const current = easyTier.binInfo();
+      if (current && current.ready) {
+        return { ok: true, already: true, bin: current, message: 'EasyTier 组件已就绪，无需重复下载' };
+      }
+      const dir = easyTierDownload.installDir(LAUNCHER_DIR);
+      const r = await easyTierDownload.installEasyTier({
+        fetchJSON, downloadFile, extractZip,
+        launcherDir: LAUNCHER_DIR,
+        targetDir: dir,
+        onProgress: (p) => { if (win) win.webContents.send('launcher://progress', p); },
+      });
+      if (r && r.ok) {
+        easyTier.setBinDir(dir);
+        persistEasyTierBinDir(dir);
+      }
+      return r;
     } catch (e) { return { ok: false, error: e.message }; }
   });
 
@@ -4430,7 +4499,9 @@ function registerIPC() {
 
   ipcMain.handle('hub:setBinDir', (_, payload) => {
     try {
-      easyTier.setBinDir(payload && payload.dir);
+      const dir = (payload && payload.dir) || '';
+      easyTier.setBinDir(dir);
+      persistEasyTierBinDir(dir);
       return { ok: true, bin: easyTier.binInfo() };
     } catch (e) { return { ok: false, error: e.message }; }
   });

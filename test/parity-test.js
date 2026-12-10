@@ -144,6 +144,39 @@ async function main() {
     assert.ok(js.includes('监测服务暂时不可用'));
   });
 
+  console.log('\n=== 打码报告三项修复 ===');
+  await ok('AI 排错默认启用且无 Key 降级规则引擎', () => {
+    const az = require('../main/ai-analyzer.js');
+    assert.strictEqual(az.AI_DEFAULTS.enabled, true);
+    assert.strictEqual(az.normalizeAiConfig(null).enabled, true);
+    assert.strictEqual(typeof az.fallbackRuleAnalysis, 'function');
+    const src = read('main/main.js');
+    assert.ok(src.includes('cfg.autoAnalyze !== false'), '崩溃自动分析不再被 enabled 阻断');
+  });
+  await ok('整合包自动安装 Forge/NeoForge/Quilt 等加载器', () => {
+    const src = read('main/main.js');
+    assert.ok(src.includes("AUTO_LOADERS = { fabric: 1, forge: 1, neoforge: 1"), 'CF 整合包加载器映射');
+    assert.ok(src.includes("'neoforge-loader', 'forge-loader'"), 'Modrinth 整合包加载器映射');
+    assert.ok(src.includes('loaderVersionId'), '加载器版本 ID 已回填实例');
+  });
+  await ok('EasyTier 内置下载：资产命名/版本解析/IPC 接线', async () => {
+    const ed = require('../main/easytier-download.js');
+    assert.equal(ed.assetName('v2.6.4', 'windows', 'x86_64'), 'easytier-windows-x86_64-v2.6.4.zip');
+    assert.equal(ed.assetName('2.6.4', 'linux', 'aarch64'), 'easytier-linux-aarch64-v2.6.4.zip');
+    assert.ok(ed.assetUrl('v2.6.4', 'windows', 'x86_64').includes('/v2.6.4/easytier-windows-x86_64-v2.6.4.zip'));
+    assert.equal(await ed.latestVersion(async () => { throw new Error('offline'); }), ed.FALLBACK_VERSION, '离线回退固定版本');
+    assert.equal(await ed.latestVersion(async () => ({ tag_name: 'v9.9.9' })), 'v9.9.9');
+    const preload = read('main/preload.js');
+    assert.ok(preload.includes("'easytier:install'"), 'preload 白名单已加通道');
+    const mainSrc = read('main/main.js');
+    assert.ok(mainSrc.includes("ipcMain.handle('easytier:install'"), '主进程已注册安装 handler');
+    assert.ok(mainSrc.includes('easyTierBinDir'), 'binDir 已持久化到设置');
+    const html = read('renderer/index.html');
+    assert.ok(html.includes('id="tw-bin-install"') && html.includes('id="hub-bin-install"'), '两个联机页均有一键安装按钮');
+    const rj = read('renderer/renderer.js');
+    assert.ok(rj.includes("api('easytier:install')"), '渲染层已调用安装通道');
+  });
+
   console.log('\n通过 ' + pass + ' / 失败 ' + fail);
   if (fail) process.exitCode = 1;
 }

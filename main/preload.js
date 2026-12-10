@@ -26,6 +26,7 @@ const INVOKE_CHANNELS = new Set([
   'java:list', 'java:install', 'versions:setDisplayName',
   'online:scanPorts', 'online:startTunnel', 'online:stopTunnel', 'online:status',
   'online:probe', 'online:joinServer', 'online:getConfig', 'online:saveConfig',
+  'easytier:install',
   'taowa:binInfo', 'taowa:setBinDir', 'taowa:genCode', 'taowa:checkCode',
   'taowa:host', 'taowa:setHostPort', 'taowa:scanHostPort', 'taowa:join',
   'taowa:status', 'taowa:stop', 'taowa:joinGame',

@@ -19,7 +19,7 @@ t('normalizeAiConfig：默认值与字段清洗', () => {
   const c = analyzer.normalizeAiConfig(null);
   assert.strictEqual(c.baseUrl, 'https://api.openai.com/v1');
   assert.strictEqual(c.model, 'gpt-4o-mini');
-  assert.strictEqual(c.enabled, false, '无 Key 时不应启用');
+  assert.strictEqual(c.enabled, true, '规则引擎免 Key，默认应启用');
   assert.strictEqual(c.autoAnalyze, true);
 });
 
@@ -286,20 +286,28 @@ t('主进程：AI 配置读写往返', () => {
   assert.strictEqual(got.enabled, true);
 });
 
-t('主进程：AI 配置缺省时用默认值且未启用', () => {
+t('主进程：AI 配置缺省时用默认值且默认启用', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ncl-ai-cfg2-'));
   M.setLauncherDir(dir);
   M.setGameRoot(path.join(dir, '.minecraft'));
   const got = M.getAiConfig();
-  assert.strictEqual(got.enabled, false);
+  assert.strictEqual(got.enabled, true);
   assert.strictEqual(got.baseUrl, 'https://api.openai.com/v1');
   assert.strictEqual(got.autoAnalyze, true);
 });
 
-t('主进程：analyzeCrash 无 Key 时返回可读错误', async () => {
-  const r = await analyzer.analyzeCrash({ apiKey: '' }, { gameDir: os.tmpdir() });
-  assert.strictEqual(r.ok, false);
-  assert.ok(r.error.includes('API Key'));
+t('主进程：无 Key 时降级到规则引擎仍产出诊断', () => {
+  const ctx = analyzer.collectCrashContext({
+    gameDir: os.tmpdir(),
+    logTail: 'java.lang.OutOfMemoryError: Java heap space',
+    exitCode: 1,
+  });
+  const r = analyzer.fallbackRuleAnalysis(ctx, analyzer.normalizeAiConfig({ apiKey: '' }), '无 API Key');
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.engine, 'rules');
+  assert.strictEqual(r.analysis.source, 'rules');
+  assert.ok(r.analysis.causes.length > 0, '应给出原因');
+  assert.ok(r.analysis.causes.some((c) => c.detail.includes('内存不足')));
 });
 
 t('主进程：本地模式免 Key，规则引擎给出准确结论', async () => {
@@ -318,10 +326,9 @@ t('主进程：本地模式免 Key，规则引擎给出准确结论', async () =
   assert.ok(r.analysis.solutions.length > 0, '应给出修复方案');
 });
 
-t('主进程：本地模式未选模型时返回可读错误', async () => {
-  const r = await analyzer.analyzeCrash({ mode: 'local', localModelId: '' }, { gameDir: os.tmpdir() }, async () => 'x');
-  assert.strictEqual(r.ok, false);
-  assert.ok(r.error.includes('本地模型'));
+t('主进程：显式 enabled=false 时保持关闭', () => {
+  const c = analyzer.normalizeAiConfig({ enabled: false, apiKey: 'sk-x' });
+  assert.strictEqual(c.enabled, false, '用户主动关闭应被尊重');
 });
 
 t('主进程：aiAnalyzer / aiFixer 已导出', () => {

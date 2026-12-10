@@ -770,6 +770,7 @@ const mockApi = (channel, ...args) => new Promise((resolve) => {
       case 'online:joinServer': resolve({ ok: true, address: (args[0] || {}).address }); break;
       case 'online:getConfig': resolve({ ok: true, config: { provider: 'serveo', ngrokToken: '', tunnel: { running: false } } }); break;
       case 'online:saveConfig': resolve({ ok: true }); break;
+      case 'easytier:install': resolve({ ok: true, version: 'v2.6.4', preview: true }); break;
       case 'taowa:binInfo': resolve({ ok: true, bin: { ready: false, core: '', cli: '', dir: '' } }); break;
       case 'taowa:setBinDir': resolve({ ok: true, bin: { ready: false } }); break;
       case 'taowa:genCode': resolve({ ok: true, code: 'U/0000-0000-0000-0000' }); break;
@@ -4327,6 +4328,7 @@ function bindOnlinePage() {
     tab.onclick = () => twSwitchMode(tab.getAttribute('data-mode'));
   }
   $('tw-bin-save').onclick = twSaveBinDir;
+  if ($('tw-bin-install')) $('tw-bin-install').onclick = () => installEasyTier('tw');
   $('tw-gen-code').onclick = twGenCode;
   $('tw-create').onclick = twCreateRoom;
   $('tw-scan-port').onclick = twScanPort;
@@ -4336,6 +4338,7 @@ function bindOnlinePage() {
   $('tw-stop').onclick = twStop;
   $('tw-copy-code').onclick = twCopyCode;
   $('hub-bin-save').onclick = hubSaveBinDir;
+  if ($('hub-bin-install')) $('hub-bin-install').onclick = () => installEasyTier('hub');
   $('hub-gen-code').onclick = hubGenCode;
   $('hub-create').onclick = hubCreateRoom;
   $('hub-scan-port').onclick = hubScanPort;
@@ -4435,6 +4438,34 @@ async function twLoadBinInfo() {
       el.style.color = 'var(--red-deep)';
     }
   } catch {}
+}
+
+async function installEasyTier(side) {
+  const prefix = side === 'hub' ? 'hub' : 'tw';
+  const btn = $(prefix + '-bin-install');
+  const msgId = prefix + '-bin-msg';
+  const msg = side === 'hub' ? hubMsg : twMsg;
+  if (btn) { btn.disabled = true; btn.textContent = '安装中…'; }
+  msg(msgId, '正在下载并安装 EasyTier 组件，请稍候…', '');
+  try {
+    const r = await api('easytier:install');
+    if (r && r.ok) {
+      if (r.already) {
+        msg(msgId, r.message || 'EasyTier 组件已就绪，无需重复安装', 'ok');
+        toast('EasyTier 组件已就绪', true);
+      } else {
+        msg(msgId, 'EasyTier 组件安装完成（' + (r.version || '') + '）', 'ok');
+        toast('EasyTier 组件已安装', true);
+      }
+      if (side === 'hub') await hubLoadBinInfo(); else await twLoadBinInfo();
+    } else {
+      msg(msgId, '安装失败：' + ((r && r.error) || '未知错误'), 'err');
+    }
+  } catch (e) {
+    msg(msgId, '安装失败：' + (e.message || e), 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '一键安装组件'; }
+  }
 }
 
 async function twSaveBinDir() {
