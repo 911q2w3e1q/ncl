@@ -2963,7 +2963,7 @@ const DL_MC_VERSIONS = [
   '1.19.4', '1.19.3', '1.19.2', '1.19.1', '1.19', '1.18.2', '1.18.1', '1.18', '1.17.1', '1.17', '1.16.5', '1.16.4', '1.16.1',
   '1.15.2', '1.14.4', '1.13.2', '1.12.2', '1.11.2', '1.10.2', '1.9.4', '1.8.9', '1.7.10', '1.6.4', '1.5.2', '1.4.7', '1.2.5',
 ];
-const DL_CAT_LABELS = { vanilla: '原版游戏', mod: 'Mod', modpack: '整合包', datapack: '数据包', resourcepack: '资源包', shader: '光影包' };
+const DL_CAT_LABELS = { vanilla: '原版游戏', mod: 'Mod', modpack: '整合包', datapack: '数据包', resourcepack: '资源包', shader: '光影包', world: '世界地图' };
 const dl = {
   category: 'vanilla', source: 'modrinth',
   query: '', mcVersion: '', loader: '',
@@ -3501,8 +3501,8 @@ function bindDownloadUI() {
   
   const SRC_CATS = {
     modrinth: ['vanilla', 'mod', 'modpack', 'datapack', 'resourcepack', 'shader'],
-    mirror: ['vanilla'], curseforge: ['mod', 'modpack', 'datapack', 'resourcepack', 'shader'],
-    cfmirror: ['mod', 'modpack', 'datapack', 'resourcepack', 'shader'],
+    mirror: ['vanilla'], curseforge: ['mod', 'modpack', 'datapack', 'resourcepack', 'shader', 'world'],
+    cfmirror: ['mod', 'modpack', 'datapack', 'resourcepack', 'shader', 'world'],
     mrmirror: ['mod', 'modpack', 'datapack', 'resourcepack', 'shader'],
     ftb: ['modpack'], polymart: ['mod', 'resourcepack', 'datapack', 'shader'],
   };
@@ -3526,20 +3526,21 @@ function bindDownloadUI() {
     resetDetail();
     dlLoadList();
   };
-  document.querySelectorAll('.dl-cat').forEach((btn) => {
-    btn.onclick = () => {
-      const cat = btn.dataset.cat;
-      const allowed = SRC_CATS[dl.source] || SRC_CATS.modrinth;
-      if (!allowed.includes(cat)) {
-        dl.source = 'modrinth';
-        if (dlSourceSel) dlSourceSel.value = 'modrinth';
-        toast('当前来源不支持该分类，已切回 Modrinth');
-      }
-      setCat(cat);
-      resetDetail();
-      dlLoadList();
-    };
-  });
+    document.querySelectorAll('.dl-cat').forEach((btn) => {
+      btn.onclick = () => {
+        const cat = btn.dataset.cat;
+        const allowed = SRC_CATS[dl.source] || SRC_CATS.modrinth;
+        if (!allowed.includes(cat)) {
+          const next = cat === 'world' ? 'cfmirror' : 'modrinth';
+          dl.source = next;
+          if (dlSourceSel) dlSourceSel.value = next;
+          toast(cat === 'world' ? '世界地图来自 CurseForge 镜像，已自动切换来源' : '当前来源不支持该分类，已切回 Modrinth');
+        }
+        setCat(cat);
+        resetDetail();
+        dlLoadList();
+      };
+    });
   if (dlSourceSel) {
     dlSourceSel.value = dl.source || 'modrinth';
     dlSourceSel.onchange = (e) => setSource(e.target.value);

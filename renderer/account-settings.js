@@ -211,8 +211,48 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
+  function bindSkinLibrary() {
+    const grid = $('as-lib-grid');
+    const stat = $('as-lib-status');
+    if (!grid || !$('as-lib-search')) return;
+    const libStatus = (text, kind) => { if (stat) { stat.textContent = text || ''; stat.className = 'as-status' + (kind ? ' ' + kind : ''); } };
+    async function search() {
+      const uuid = ($('as-lib-uuid').value || '').trim();
+      libStatus('搜索中…');
+      let r;
+      try { r = await ctx.api('skin:library', uuid ? { uuid } : { limit: 24, sort: 'latest' }); }
+      catch (e) { return libStatus('皮肤库暂不可用：' + e.message, 'err'); }
+      const items = (r && r.items) || [];
+      if (!items.length) { grid.innerHTML = '<div class="as-lib-empty">没有找到皮肤，可留空看 MineSkin 热门列表，或输入 32 位 UUID</div>'; return libStatus('没有找到皮肤', 'err'); }
+      libStatus(`找到 ${items.length} 个${r.source === 'crafatar' ? '（按 UUID）' : '（MineSkin 热门）'}`);
+      grid.innerHTML = items.map((s, i) => {
+        const url = String(s.url || '');
+        const safe = esc(url);
+        const name = esc(s.name || (s.hash || '').slice(0, 10));
+        const tag = s.model === 'slim' ? 'Alex' : 'Steve';
+        return `<div class="as-lib-item"><img src="${safe}" alt="${name}" /><span>${name}</span><span>${tag}</span><button type="button" class="btn-ghost btn-sm as-lib-use" data-i="${i}">使用</button></div>`;
+      }).join('');
+      grid.querySelectorAll('.as-lib-use').forEach((btn) => {
+        btn.onclick = async () => {
+          const s = items[Number(btn.getAttribute('data-i'))];
+          if (!s) return;
+          libStatus('下载中…');
+          btn.classList.add('busy');
+          let d;
+          try { d = await ctx.api('skin:libraryDownload', { url: s.url, skin: s }); }
+          catch (e) { btn.classList.remove('busy'); return libStatus('下载失败：' + e.message, 'err'); }
+          btn.classList.remove('busy');
+          if (!d || !d.ok) return libStatus((d && d.error) || '下载失败', 'err');
+          applyUpdate({ localSkin: d.rel, skinModel: s.model === 'slim' ? 'slim' : 'default' }, '已应用皮肤库皮肤');
+          libStatus('已应用：' + (s.name || (s.hash || '').slice(0, 10)), 'ok');
+        };
+      });
+    }
+    $('as-lib-search').onclick = search;
+    $('as-lib-uuid').onkeydown = (e) => { if (e.key === 'Enter') search(); };
+  }
+
   function bind() {
-    if (!$('as-account-select')) return;
     $('as-account-select').onchange = (e) => { editingId = e.target.value; fillForm(); };
     $('as-show-hidden').onchange = (e) => { showHidden = e.target.checked; renderSelects(); fillForm(); notifyVisibility(); };
 
@@ -251,6 +291,8 @@
       await applyUpdate({ ['local' + kind[0].toUpperCase() + kind.slice(1)]: r.rel }, '已下载并缓存到本地');
     };
     $('as-clear-local').onclick = () => applyUpdate({ localSkin: '', localCape: '', localElytra: '', localHead: '' }, '本地素材已清除');
+
+    bindSkinLibrary();
 
     $('as-duplicate').onclick = async () => {
       const a = current(); if (!a) return;

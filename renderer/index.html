@@ -192,6 +192,10 @@
             <svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M12 2a1 1 0 0 1 .92.6l1.7 4.3 4.3 1.7a1 1 0 0 1 0 1.84l-4.3 1.7-1.7 4.3a1 1 0 0 1-1.84 0l-1.7-4.3-4.3-1.7a1 1 0 0 1 0-1.84l4.3-1.7 1.7-4.3A1 1 0 0 1 12 2Zm0 5.2-1 2.5a1 1 0 0 1-.6.6l-2.5 1 2.5 1a1 1 0 0 1 .6.6l1 2.5 1-2.5a1 1 0 0 1 .6-.6l2.5-1-2.5-1a1 1 0 0 1-.6-.6l-1-2.5ZM18 15h4v2h-4v-2Zm-3 3h7v2h-7v-2Z"/></svg>
             <span>光影包</span>
           </button>
+          <button class="dl-cat" data-cat="world">
+            <svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 1.6a8.4 8.4 0 0 1 8.4 8.4h-3.3c-.2-2-1-3.7-2.3-5A8.3 8.3 0 0 1 12 3.6Zm0 16.8a8.3 8.3 0 0 1-2.8-4h5.6a8.3 8.3 0 0 1-2.8 4ZM5.4 14a8.4 8.4 0 0 1 0-4h3.4a12 12 0 0 0 0 4H5.4Zm4.9 0a10 10 0 0 1 0-4h3.4a10 10 0 0 1 0 4h-3.4Zm6.9 0a12 12 0 0 1 0-4h3.4a8.4 8.4 0 0 1 0 4h-3.4ZM12 3.6a8.3 8.3 0 0 1 2.8 4H9.2a8.3 8.3 0 0 1 2.8-4Z"/></svg>
+            <span>世界地图</span>
+          </button>
         </nav>
         <div class="dl-toolbar">
           <div class="dl-sources" id="dl-sources">
@@ -2489,7 +2493,14 @@ SOFTWARE.</p>
             </div>
             <div class="as-row"><button class="btn-ghost btn-sm" id="as-mirror-download">下载并缓存</button><button class="btn-ghost btn-sm" id="as-clear-local">清除本地素材</button></div>
 
-            
+            <div class="as-sec-title">皮肤库<span class="dim">MineSkin 热门 / 按 UUID 拉取（Crafatar）</span></div>
+            <div class="as-row">
+              <input type="search" id="as-lib-uuid" class="as-lib-uuid" placeholder="输入 32 位 UUID 按玩家拉取（留空看热门）" />
+              <button class="btn-ghost btn-sm" id="as-lib-search">搜索皮肤</button>
+              <span id="as-lib-status" class="as-status"></span>
+            </div>
+            <div class="as-lib-grid" id="as-lib-grid"></div>
+
             <div class="as-sec-title">账户操作</div>
             <div class="as-row as-wrap">
               <button class="btn-ghost btn-sm" id="as-duplicate">快速复制</button>

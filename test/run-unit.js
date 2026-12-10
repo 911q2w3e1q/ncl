@@ -35,6 +35,7 @@ const UNIT = [
   'game-monitor-test.js',
   'resume-download-test.js',
   'download-proxy-test.js',
+  'ui-wire-test.js',
 ];
 
 let pass = 0, fail = 0;

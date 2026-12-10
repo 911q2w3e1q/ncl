@@ -1432,6 +1432,15 @@ body.has-bg #topbar { box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08); }
 .as-status { font-size: 12px; color: var(--muted); line-height: 1.6; min-height: 4px; }
 .as-status.ok { color: #16855b; }
 .as-status.err { color: #d63a52; }
+.as-lib-uuid { flex: 1; min-width: 220px; font-size: 12px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 9px; font-family: inherit; }
+.as-lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 10px; margin-top: 10px; }
+.as-lib-empty { grid-column: 1 / -1; font-size: 12px; color: var(--muted); padding: 14px; text-align: center; }
+.as-lib-item { border: 1px solid var(--border); border-radius: 11px; padding: 8px; text-align: center; background: var(--bg); box-shadow: 0 1px 3px rgba(16,24,40,.05); cursor: pointer; transition: transform .15s, box-shadow .15s; }
+.as-lib-item:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(16,24,40,.12); }
+.as-lib-item img { width: 44px; height: 64px; object-fit: contain; image-rendering: pixelated; background: linear-gradient(135deg,#f6f8fc,#eef2f8); border-radius: 6px; }
+.as-lib-item span { display: block; font-size: 10px; color: var(--muted); margin-top: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.as-lib-item.busy { opacity: .55; pointer-events: none; }
+.as-lib-item .as-lib-use { width: 100%; margin-top: 6px; font-size: 11px; }
 .btn-ghost.danger { color: #d63a52; }
 .btn-ghost.danger:hover { background: #d63a52; color: #fff; border-color: #d63a52; }
 .as-filebtn { display: inline-flex; align-items: center; cursor: pointer; }

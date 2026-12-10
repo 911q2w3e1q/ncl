@@ -1428,12 +1428,8 @@ async function downloadArtifact(dest, artifact, mirrors) {
     try { if (!artifact.sha1 || (await sha1File(dest)) === artifact.sha1) return dest; } catch {}
   }
   const urls = (mirrors && mirrors.length ? mirrors : [artifact.url]).filter(Boolean);
-  let lastErr = null;
-  for (const url of urls) {
-    try { return await downloadFile(url, dest, { sha1: artifact.sha1 }); }
-    catch (e) { lastErr = e; }
-  }
-  throw lastErr || new Error('没有可用的下载地址');
+  const candidates = urls.map((url) => ({ url, useKey: false }));
+  return await downloadFile(urls[0], dest, { sha1: artifact.sha1, candidates });
 }
 
 async function installVersion(versionId, onProgress, mirrorBase = null, skipVerify = false) {
@@ -1471,8 +1467,9 @@ async function installVersion(versionId, onProgress, mirrorBase = null, skipVeri
   if (client) {
     const dest = path.join(vdir, `${versionId}.jar`);
     const clientUrl = b ? `${b}/version/${versionId}/client` : client.url;
+    const clientCandidates = b ? [{ url: clientUrl, useKey: false }, { url: client.url, useKey: false }] : [{ url: client.url, useKey: false }];
     if (!exists(dest) || (!skipVerify && (await sha1File(dest)) !== client.sha1)) {
-      await downloadFile(clientUrl, dest, { sha1: client.sha1, onProgress: (p) => onProgress({ stage: 'client', message: `下载客户端 ${p.percent || 0}%`, percent: p.total ? Math.round((p.loaded / p.total) * 100) : 0, speed: p.speed, file: p.file }) });
+      await downloadFile(clientUrl, dest, { sha1: client.sha1, candidates: clientCandidates, onProgress: (p) => onProgress({ stage: 'client', message: `下载客户端 ${p.percent || 0}%`, percent: p.total ? Math.round((p.loaded / p.total) * 100) : 0, speed: p.speed, file: p.file }) });
     }
   }
 
@@ -1561,12 +1558,8 @@ async function installVersion(versionId, onProgress, mirrorBase = null, skipVeri
       
       const officialObj = `https://resources.download.minecraft.net/${hash.slice(0, 2)}/${hash}`;
       const objUrls = b ? [`${b}/assets/${hash.slice(0, 2)}/${hash}`, officialObj] : [officialObj];
-      let lastErr = null;
-      for (const u of objUrls) {
-        try { await downloadFile(u, dest, { sha1: hash }); lastErr = null; break; }
-        catch (e) { lastErr = e; }
-      }
-      if (lastErr) throw lastErr;
+      const objCandidates = objUrls.map((u) => ({ url: u, useKey: false }));
+      await downloadFile(objUrls[0], dest, { sha1: hash, candidates: objCandidates });
     }
     aDone++; aLoaded += obj.size || 0;
     if (aDone % 200 === 0 || aDone === entries.length) {
@@ -3815,7 +3808,7 @@ function registerIPC() {
     const o = payload || {};
     const limit = Math.max(1, Math.min(48, Number(o.limit) || 24));
     if (o.uuid) {
-      const one = skinLibrary.listByUuid(o.uuid, fetchJSON);
+      const one = await skinLibrary.listByUuid(o.uuid, fetchJSON);
       return { ok: !!one, items: one ? [one] : [], source: 'crafatar' };
     }
     const items = await skinLibrary.listPopular(fetchJSON, { limit, sort: o.sort || 'latest' });
@@ -6174,14 +6167,16 @@ if (process.env.CUBE_TEST_MODE !== '1') {
     createWindow();
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
     
-    setTimeout(async () => {
+    const checkUpdateOnIdle = () => setTimeout(async () => {
       try {
         const info = await updaterCheck();
-        if (info.hasUpdate && win) {
+        if (info.hasUpdate && win && !win.isDestroyed()) {
           win.webContents.send('launcher://up-available', { latest: info.latest, current: info.current, url: info.url });
         }
       } catch {}
-    }, 4000);
+    }, 8000);
+    if (win && win.webContents.isLoading()) win.webContents.once('did-finish-load', checkUpdateOnIdle);
+    else checkUpdateOnIdle();
   }).catch((e) => {
     const msg = (e && (e.stack || e.message)) || String(e);
     console.error('[startup] 初始化失败:', msg);
