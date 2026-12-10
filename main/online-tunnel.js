@@ -89,6 +89,19 @@ function buildHandshake(host, port, protocolVersion = 47) {
   return Buffer.concat([varInt(body.length), body]);
 }
 
+const STATUS_REQUEST = Buffer.from([0x01, 0x00]);
+
+function readVarInt(buf, offset) {
+  let value = 0, shift = 0, i = offset;
+  while (i < buf.length && shift < 35) {
+    const b = buf[i++];
+    value |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return { value: value >>> 0, bytes: i - offset };
+    shift += 7;
+  }
+  return null;
+}
+
 function probeMinecraftPort(port, timeoutMs = 1500) {
   return new Promise((resolve) => {
     let settled = false;
@@ -103,23 +116,30 @@ function probeMinecraftPort(port, timeoutMs = 1500) {
     const sock = net.connect(port, '127.0.0.1');
     sock.setTimeout(timeoutMs);
     timer = setTimeout(() => done(null), timeoutMs + 200);
+    let buf = Buffer.alloc(0);
     sock.on('connect', () => {
-      try { sock.write(buildHandshake('127.0.0.1', port, 'NCLProbe')); } catch { done(null); }
+      try {
+        sock.write(buildHandshake('127.0.0.1', port, 47));
+        sock.write(STATUS_REQUEST);
+      } catch { done(null); }
     });
     sock.on('data', (d) => {
-      if (!d || d.length < 2) { done(null); return; }
-      let len = 0;
-      let shift = 0;
-      let idx = 0;
-      for (; idx < d.length && idx < 5; idx++) {
-        len |= (d[idx] & 0x7f) << shift;
-        shift += 7;
-        if ((d[idx] & 0x80) === 0) { idx++; break; }
-      }
-      if (idx >= d.length) { done(null); return; }
-      const id = d[idx];
-      if (id === 0x00 || id === 0x01) done({ port, packetId: id });
-      else done(null);
+      buf = Buffer.concat([buf, d]);
+      const len = readVarInt(buf, 0);
+      if (!len || buf.length < len.bytes + len.value) return;
+      const idInfo = readVarInt(buf, len.bytes);
+      if (!idInfo) return;
+      if (idInfo.value !== 0x00) { done(null); return; }
+      let info = null;
+      try {
+        const strLen = readVarInt(buf, len.bytes + idInfo.bytes);
+        const jsonStart = strLen ? len.bytes + idInfo.bytes + strLen.bytes : len.bytes + idInfo.bytes;
+        const json = Buffer.from(buf.slice(jsonStart, len.bytes + len.value)).toString('utf8');
+        info = JSON.parse(json);
+      } catch {}
+      if (info && typeof info === 'object' && (('description' in info) || ('version' in info) || ('players' in info))) {
+        done({ port, packetId: 0x00 });
+      } else done(null);
     });
     sock.on('timeout', () => done(null));
     sock.on('error', () => done(null));
@@ -144,14 +164,28 @@ async function findMinecraftPorts(opts = {}) {
 }
 
 function parseServeoAddress(text) {
-  const m1 = text.match(/Forwarding TCP connections from\s+([^\s:]+):(\d+)/i);
-  if (m1) return { host: m1[1], port: parseInt(m1[2], 10) };
-  const m2 = text.match(/Allocated port\s+(\d+)\s+for remote forward/i);
-  if (m2) {
-    
-    return { host: 'serveousercontent.com', port: parseInt(m2[1], 10) };
-  }
+  const s = String(text || '');
+  if (/X{3,}|\*{3,}|\[redacted\]/i.test(s)) return null;
+  const m1 = s.match(/Forwarding TCP connections from\s+([a-z0-9.\-]+):(\d+)/i);
+  if (m1 && !/X{3,}/i.test(m1[1])) return { host: m1[1], port: parseInt(m1[2], 10) };
+  const m1b = s.match(/Forwarding TCP connections from\s+([a-z0-9.\-]+)\s+port\s+(\d+)/i);
+  if (m1b && !/X{3,}/i.test(m1b[1])) return { host: m1b[1], port: parseInt(m1b[2], 10) };
+  const m2 = s.match(/Allocated port\s+(\d+)\s+for remote forward/i);
+  if (m2) return { host: 'serveousercontent.com', port: parseInt(m2[1], 10) };
   return null;
+}
+
+function formatAddress(addr) {
+  if (!addr) return '';
+  if (typeof addr === 'string') return addr;
+  if (typeof addr === 'object') {
+    const host = addr.host || addr.address || '';
+    const port = addr.port || addr.remotePort || '';
+    if (!host) return '';
+    if (typeof host === 'string' && /:\/\/|:\d+$/.test(host)) return host;
+    return port ? `${host}:${port}` : String(host);
+  }
+  return String(addr);
 }
 
 function parseLocalhostRunAddress(text) {
@@ -251,7 +285,7 @@ class Tunnel {
             if (this.onAddress) { try { this.onAddress(addr); } catch {} }
             if (!settled) {
               settled = true;
-              resolve({ ok: true, address: this.address, provider, localPort });
+              resolve({ ok: true, address: formatAddress(this.address), provider, localPort });
             }
           }
           
@@ -326,7 +360,7 @@ class Tunnel {
             if (this.onAddress) { try { this.onAddress(addr); } catch {} }
             if (!settled) {
               settled = true;
-              resolve({ ok: true, address: this.address, provider: 'ngrok', localPort });
+              resolve({ ok: true, address: formatAddress(this.address), provider: 'ngrok', localPort });
             }
           }
           if (/\bERR\b|authentication failed|authtoken.*(invalid|not found)|failed to start/i.test(line) && !settled) {
@@ -371,7 +405,7 @@ class Tunnel {
     return {
       running: this.running,
       provider: this.provider,
-      address: this.address,
+      address: formatAddress(this.address),
       startedAt: this.startedAt,
       logs: this.logLines.slice(-30),
     };
@@ -435,18 +469,38 @@ async function probeRemoteServer(host, port, timeoutMs = 4000) {
     const sock = net.connect(port, host);
     sock.setTimeout(timeoutMs);
     timer = setTimeout(() => done({ ok: false, reason: '连接超时' }), timeoutMs + 300);
+    let buf = Buffer.alloc(0);
     sock.on('connect', () => {
-      try { sock.write(buildHandshake(host, port, 'NCLProbe')); } catch { done({ ok: false, reason: '发送握手失败' }); }
+      try {
+        sock.write(buildHandshake(host, port));
+        sock.write(STATUS_REQUEST);
+      } catch { done({ ok: false, reason: '发送握手失败' }); }
     });
     sock.on('data', (d) => {
-      const id = d.length > 1 ? d[1] : -1;
-      if (id === 0x00) {
-        
-        const txt = d.toString('utf8').replace(/[^\x20-\x7e]/g, ' ').trim();
-        done({ ok: false, reason: '对方拒绝了连接' + (txt ? '：' + txt.slice(0, 120) : '') });
-      } else if (id === 0x01) done({ ok: true, offline: true, reason: '在线模式服务器（需要正版账号）' });
-      else if (id === 0x02) done({ ok: true, offline: false, reason: '离线服务器' });
-      else done({ ok: false, reason: '对方不是 Minecraft 服务器' });
+      buf = Buffer.concat([buf, d]);
+      const len = readVarInt(buf, 0);
+      if (!len || buf.length < len.bytes + len.value) return;
+      const idInfo = readVarInt(buf, len.bytes);
+      if (!idInfo) return;
+      if (idInfo.value === 0x00) {
+        let online = null, motd = '';
+        let info = null;
+        try {
+          const strLen = readVarInt(buf, len.bytes + idInfo.bytes);
+          const jsonStart = strLen ? len.bytes + idInfo.bytes + strLen.bytes : len.bytes + idInfo.bytes;
+          const json = Buffer.from(buf.slice(jsonStart, len.bytes + len.value)).toString('utf8');
+          info = JSON.parse(json);
+          motd = String((info.description && (info.description.text || info.description)) || '').slice(0, 80);
+          online = info.players && typeof info.players.online === 'number' ? info.players.online : null;
+        } catch {}
+        if (!info || typeof info !== 'object' || !('description' in info) && !('version' in info) && !('players' in info)) {
+          done({ ok: false, reason: '对方不是 Minecraft 服务器（STATUS 响应无效）' });
+          return;
+        }
+        done({ ok: true, motd, online, reason: 'Minecraft 服务器（status 探测成功）' });
+      } else {
+        done({ ok: false, reason: '对方不是 Minecraft 服务器（未知包 ' + idInfo.value + '）' });
+      }
     });
     sock.on('timeout', () => done({ ok: false, reason: '连接超时' }));
     sock.on('end', () => done({ ok: false, reason: '对方未返回有效数据' }));
@@ -462,6 +516,7 @@ module.exports = {
   probeRemoteServer,
   parseServerAddress,
   parseServeoAddress,
+  formatAddress,
   parseLocalhostRunAddress,
   parseNgrokAddress,
   ngrokDownloadUrl,

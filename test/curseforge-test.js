@@ -1,4 +1,3 @@
-/* CurseForge 接入测试：MCIM 镜像适配 + CDN 改写 + 依赖安装 + UI 接线 */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
@@ -257,7 +256,6 @@ console.log('=== 真实接口连通（联网）===');
     const p = await cf.getProject('238222', { mcVersion: '1.20.1', loader: 'fabric' });
     assert.ok(p.versions.length > 0, '详情未返回文件列表');
     const latest = p.versions[0];
-    // 文件下载保留源站地址（国内免 Key 可直连），由 cdnCandidates 在下载时选源
     assert.ok(/forgecdn\.net/.test(latest.url), '下载地址应保留源站 CDN 地址：' + latest.url);
     const cands = cf.cdnCandidates(latest.url);
     assert.ok(cands.length >= 2, '应生成多源回退候选');

@@ -1,8 +1,3 @@
-#!/usr/bin/env node
-/* 通过 GitHub Git Data API 推送提交与 tag
- *
- * 用法：node tools/push-via-api.js <分支名> <tag名>
- */
 'use strict';
 
 const { execFileSync } = require('child_process');

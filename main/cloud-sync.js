@@ -140,6 +140,25 @@ function hasConflict(remote, local) {
   return rt > lt && remote.deviceId !== local.deviceId;
 }
 
+function isRemoteNewer(remote, baseline) {
+  if (!remote) return false;
+  const rt = Number(remote.updatedAt || 0);
+  const bt = Number(baseline && baseline.updatedAt || 0);
+  const rd = String(remote.deviceId || '');
+  const bd = String(baseline && baseline.deviceId || '');
+  if (rd && bd && rd === bd) return false;
+  return rt > bt;
+}
+
+function isLocalDirty(built, baseline) {
+  if (!baseline) return true;
+  const sig = (p) => JSON.stringify({
+    prefs: (p && p.prefs) || {},
+    mods: (p && p.mods) || {},
+  });
+  return sig(built) !== sig(baseline);
+}
+
 function missingMods(profile, installedByInstance) {
   const out = [];
   for (const inst of Object.keys(profile.mods || {})) {
@@ -174,41 +193,63 @@ function makeSync(configPath, launcherDir, getSettings, getInstances, applyProfi
     try {
       const settings = getSettings();
       const instances = getInstances();
-      let local = loadLocal(launcherDir);
+      const saved = loadLocal(launcherDir);
       const built = buildProfile(settings, instances, launcherDir);
-      if (opt.prefs !== false) built.prefs = local.prefs && Object.keys(local.prefs).length ? Object.assign({}, local.prefs, built.prefs) : built.prefs;
-      local = built;
+      if (opt.prefs !== false && saved.prefs && Object.keys(saved.prefs).length) {
+        built.prefs = Object.assign({}, saved.prefs, built.prefs);
+      }
+      if (saved.mods && Object.keys(saved.mods).length) built.mods = clean(saved.mods);
       let remote = null;
-      let remoteUpdated = 0;
       try {
         const got = await download(token);
-        if (got && got.profile && validateProfile(got.profile)) {
-          remote = got.profile;
-          remoteUpdated = Number(got.updatedAt || 0);
-        }
+        if (got && got.profile && validateProfile(got.profile)) remote = got.profile;
       } catch (e) {
         if (e.kind === 'unauthorized') throw e;
         remote = null;
       }
-      let chosen = local;
+      const remoteNewer = isRemoteNewer(remote, saved);
+      const localDirty = isLocalDirty(built, saved);
+      let chosen;
       let conflict = false;
-      if (remote && hasConflict(remote, local)) {
+      let action;
+      if (!remote) {
+        chosen = built;
+        action = 'upload_local';
+      } else if (remoteNewer && localDirty) {
         conflict = true;
-        const mode = opt.resolve || 'merge';
-        chosen = mergeProfiles(remote, local, mode);
-      } else if (remote && remoteUpdated > Number(local.updatedAt || 0)) {
-        chosen = mergeProfiles(remote, local, 'merge');
+        chosen = mergeProfiles(remote, built, opt.resolve || 'merge');
+        action = 'merge_conflict';
+      } else if (remoteNewer && !localDirty) {
+        chosen = clean(remote);
+        action = 'restore_remote';
+      } else if (!remoteNewer && !localDirty) {
+        chosen = clean(remote);
+        action = 'noop';
+      } else {
+        chosen = built;
+        action = 'upload_local';
+      }
+      if (action === 'upload_local' && remote) {
+        const cv = chosen.versions || (chosen.versions = { current: '', list: [] });
+        const rv = remote.versions || {};
+        const cl = Array.isArray(cv.list) ? cv.list : [];
+        const rl = Array.isArray(rv.list) ? rv.list : [];
+        cv.list = mergeById(cl, rl, 'id');
+        if (!cv.current && rv.current) cv.current = rv.current;
       }
       chosen.updatedAt = Date.now();
       chosen.schema = SCHEMA;
+      chosen.deviceId = saved.deviceId || built.deviceId;
       if (opt.upload !== false) await upload(token, chosen);
       saveLocal(launcherDir, chosen);
       if (opt.apply !== false && typeof applyProfile === 'function') {
         applyProfile(chosen);
       }
-      log(launcherDir, 'sync ok conflict=' + conflict + ' mods=' +
-        Object.keys(chosen.mods || {}).length);
-      return { ok: true, conflict, updatedAt: chosen.updatedAt,
+      log(launcherDir, 'sync ok action=' + action + ' conflict=' + conflict +
+        ' remoteNewer=' + remoteNewer + ' localDirty=' + localDirty +
+        ' mods=' + Object.keys(chosen.mods || {}).length);
+      return { ok: true, conflict, action, remoteNewer, localDirty,
+        updatedAt: chosen.updatedAt,
         prefs: Object.keys(chosen.prefs || {}).length,
         versions: ((chosen.versions && chosen.versions.list) || []).length,
         mods: Object.keys(chosen.mods || {}).length };
@@ -222,11 +263,13 @@ function makeSync(configPath, launcherDir, getSettings, getInstances, applyProfi
   }
 
   return { syncNow, download, upload, loadLocal, saveLocal, buildProfile,
-    validateProfile, mergeProfiles, hasConflict, missingMods, client };
+    validateProfile, mergeProfiles, hasConflict, isRemoteNewer, isLocalDirty,
+    missingMods, client };
 }
 
 module.exports = {
   SCHEMA, PREFS_WHITELIST, SENSITIVE_KEYS,
   profilePath, logPath, log, loadLocal, saveLocal, buildProfile,
-  validateProfile, mergeProfiles, hasConflict, missingMods, makeSync
+  validateProfile, mergeProfiles, hasConflict, isRemoteNewer, isLocalDirty,
+  missingMods, makeSync
 };

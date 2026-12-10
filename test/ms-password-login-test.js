@@ -1,4 +1,3 @@
-/* 账号密码登录模块测试：URL 构造 / fragment 解析 / 错误分类 / 降级策略 */
 'use strict';
 
 process.env.CUBE_TEST_MODE = '1';

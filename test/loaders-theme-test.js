@@ -1,4 +1,3 @@
-/* 加载器与主题测试 */
 'use strict';
 process.env.CUBE_TEST_MODE = '1';
 const assert = require('assert');

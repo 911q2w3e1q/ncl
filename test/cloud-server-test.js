@@ -14,7 +14,7 @@ function req(method, p, body, token) {
     const data = body === undefined ? null : JSON.stringify(body);
     const headers = { Accept: 'application/json' };
     if (data) { headers['Content-Type'] = 'application/json'; headers['Content-Length'] = Buffer.byteLength(data); }
-    if (token) headers.Authorization = 'Bearer ' + token;
+    if (token) { headers.Authorization = 'Bearer ' + token; headers['X-Cloud-Token'] = token; }
     const r = http.request(url, { method, headers }, (res) => {
       let text = '';
       res.on('data', (c) => { text += c; });

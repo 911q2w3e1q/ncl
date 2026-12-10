@@ -1,6 +1,3 @@
-/* 回归测试：已安装的模组加载器实例必须可点、可选、类型标签正确
- *
- * 用法：xvfb-run -a node_modules/.bin/electron --no-sandbox test/loader-installed-test.js */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');

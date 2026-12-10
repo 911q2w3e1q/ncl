@@ -1,8 +1,3 @@
-/* 上下文裁剪行为测试
- *
- * 直接从 ai/ai-worker.js 抽取 fitMessages 逻辑并用模拟 tokenizer 驱动，
- * 验证「长日志不再触发 position_ids 越界」这一核心修复。
- */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');

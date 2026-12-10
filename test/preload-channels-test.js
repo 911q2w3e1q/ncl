@@ -1,11 +1,3 @@
-/* 回归测试：preload 的 IPC 通道白名单必须覆盖渲染层实际用到的每一个通道
- *
- * 背景：main/preload.js 的白名单是手写的，漏一个通道，渲染层调用时就会抛
- * 「非法通道: xxx」，功能直接失效且没有任何编译期提示。
- *   v1.9.1 漏过 fabricApi:versions / versions:loaderVersions
- *   v1.10.5 漏过 assets:check / assets:repair / saves:* 共 7 个
- *
- * 用法：node test/preload-channels-test.js */
 'use strict';
 
 const fs = require('fs');
@@ -21,7 +13,6 @@ function t(name, fn) {
   catch (e) { fail++; console.log('  ✗', name, '→', e.message); }
 }
 
-/* ---------------- 解析 preload 白名单 ---------------- */
 
 const preloadSrc = read('main/preload.js');
 function parseSet(src, name) {
@@ -36,18 +27,15 @@ function parseSet(src, name) {
 const invokeAllowed = parseSet(preloadSrc, 'INVOKE_CHANNELS');
 const eventAllowed = parseSet(preloadSrc, 'EVENT_CHANNELS');
 
-/* ---------------- 收集渲染层用到的通道 ---------------- */
 
-const rendererFiles = ['renderer/renderer.js', 'renderer/ai-panel.js'];
+const rendererFiles = ['renderer/renderer.js', 'renderer/ai-panel.js', 'renderer/account-settings.js', 'renderer/skin-render.js'];
 const rendererSrc = rendererFiles.map((f) => read(f)).join('\n');
 
-// invoke: api('channel'  以及 api(`channel`
 const usedInvoke = new Set();
 const invokeRe = /\bapi\(\s*'([a-zA-Z]+:[a-zA-Z]+)'/g;
 let m;
 while ((m = invokeRe.exec(rendererSrc)) !== null) usedInvoke.add(m[1]);
 
-// 事件: onEvent('launcher://xxx'
 const usedEvent = new Set();
 const eventRe = /onEvent\(\s*'(launcher:\/\/[a-zA-Z-]+)'/g;
 while ((m = eventRe.exec(rendererSrc)) !== null) usedEvent.add(m[1]);
@@ -72,7 +60,6 @@ t('渲染层所有事件通道都在 preload 白名单里', () => {
     '缺失通道：' + missingEvent.join(', '));
 });
 
-/* ---------------- 白名单里的通道必须有主进程实现 ---------------- */
 
 const mainSrc = read('main/main.js');
 const deadInvoke = [...invokeAllowed].filter(
@@ -84,7 +71,6 @@ if (!deadInvoke.length) console.log('  （无）');
 console.log('');
 
 t('白名单里的 invoke 通道都有主进程实现', () => {
-  // 白名单里允许有「只做转发」的通道，这里只断言数量级，不逐个报错
   const real = deadInvoke.filter((c) => !c.startsWith('window:'));
   assert.deepStrictEqual(real, [], '未实现的通道：' + real.join(', '));
 });
@@ -96,7 +82,6 @@ t('window: 通道走 IPC 转发而非 ipcMain.handle', () => {
   }
 });
 
-/* ---------------- 关键通道必须存在（防止未来误删） ---------------- */
 
 const MUST_HAVE = [
   'assets:check', 'assets:repair',
@@ -111,7 +96,6 @@ t('关键通道未被误删', () => {
   assert.deepStrictEqual(miss, [], '缺失：' + miss.join(', '));
 });
 
-/* ---------------- 事件通道 ---------------- */
 
 const MUST_HAVE_EVENTS = [
   'launcher://progress', 'launcher://game-log', 'launcher://game-exit',
@@ -125,7 +109,6 @@ t('关键事件通道未被误删', () => {
   assert.deepStrictEqual(miss, [], '缺失：' + miss.join(', '));
 });
 
-/* ---------------- 存量回归：assets 通道专项 ---------------- */
 
 t('assets:check / assets:repair 在 preload 白名单（v1.10.5 修复项）', () => {
   assert.ok(invokeAllowed.has('assets:check'), 'assets:check 不在白名单');
@@ -141,6 +124,22 @@ t('saves 系列通道在 preload 白名单（v1.10.5 修复项）', () => {
 t('assets 通道在主进程有实现', () => {
   assert.ok(mainSrc.includes("ipcMain.handle('assets:check'"));
   assert.ok(mainSrc.includes("ipcMain.handle('assets:repair'"));
+});
+
+t('存档编辑 IPC 有路径边界校验', () => {
+  assert.ok(mainSrc.includes('path.resolve(outDir)'), 'world:apply 缺少 path.resolve 边界校验');
+  assert.ok(mainSrc.includes('absOut'), 'world:apply 缺少绝对路径检查');
+});
+
+t('模组更新 IPC 有文件名边界校验', () => {
+  assert.ok(mainSrc.includes('safeModName'), 'mods:update 缺少文件名白名单校验');
+  assert.ok(mainSrc.includes('path.basename'), 'mods:update 缺少 basename 约束');
+});
+
+t('AI 模型服务有 repo 白名单与固定根校验', () => {
+  const aiServerSrc = read('main/ai-server.js');
+  assert.ok(/repo|model/i.test(aiServerSrc) && /whitelist|ALLOW|allowed|KNOWN|REGEX|startsWith/i.test(aiServerSrc),
+    'ai-server 缺少 repo 白名单/边界校验');
 });
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);

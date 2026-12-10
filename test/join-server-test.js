@@ -1,4 +1,3 @@
-/* 自动进服地址测试：一次性加入不落盘 + 历史残留清理 + 生效值口径一致 */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
@@ -26,11 +25,9 @@ t('加入联机不再把地址写进 perVersion 设置', () => {
   const idx = src.indexOf("ipcMain.handle('online:joinServer'");
   assert.ok(idx > 0, '缺 online:joinServer 处理');
   const block = src.slice(idx, idx + 2600);
-  // 地址只能作为一次性启动参数出现，不能落进 settings
   assert.ok(!/perVersion\s*\[/.test(block), 'joinServer 仍写 perVersion');
   assert.ok(!/saveSettings\s*\(/.test(block), 'joinServer 仍在保存设置（地址会落盘）');
   assert.ok(!/settings\s*,\s*settings\s*\.perVersion/.test(block), 'joinServer 仍在改写 settings');
-  // 出现的 serverAddress 必须落在一次性启动参数里
   const m = block.match(/serverAddress\s*:\s*parsed\.address/);
   assert.ok(m, '未把地址作为一次性启动参数传入');
   assert.ok(/prepareLaunch\(versionId[\s\S]{0,220}serverAddress:\s*parsed\.address/.test(block),

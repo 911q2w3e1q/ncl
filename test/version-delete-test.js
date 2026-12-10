@@ -1,9 +1,3 @@
-/* 回归测试：版本管理里的「删除版本」按钮必须存在、可点、且带二次确认
- *
- * 背景：main.js 的 versions:delete IPC 与 preload 白名单一直都有，
- * 但 renderer/renderer.js 的 loadVerList() 从未调用过它 —— 界面上根本没有删除按钮。
- *
- * 用法：xvfb-run -a node_modules/.bin/electron --no-sandbox test/version-delete-test.js */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');
@@ -34,7 +28,6 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(ROOT, 'renderer', 'index.html'));
   await sleep(1500);
 
-  /* ---------- 1. 已安装页签：每行都要有删除按钮 ---------- */
   const installedRows = await win.webContents.executeJavaScript(`
     (async () => {
       document.querySelector('#modal-version').hidden = false;
@@ -77,7 +70,6 @@ app.whenReady().then(async () => {
     installedRows.map((r) => [r.id, r.delTitle])
   );
 
-  /* ---------- 2. 原版页签：未安装的版本不能出现删除按钮 ---------- */
   const releaseRows = await win.webContents.executeJavaScript(`
     (async () => {
       const tabs = [...document.querySelectorAll('.mtab')];
@@ -98,7 +90,6 @@ app.whenReady().then(async () => {
     releaseRows.filter((r) => r.hasDel).map((r) => r.id)
   );
 
-  /* ---------- 3. 点击删除：必须先弹确认框 ---------- */
   const confirmFlow = await win.webContents.executeJavaScript(`
     (async () => {
       // 记录 confirm 调用与返回值
@@ -159,7 +150,6 @@ app.whenReady().then(async () => {
     confirmFlow.deleted
   );
 
-  /* ---------- 4. 删除后列表刷新，该行消失 ---------- */
   const afterRows = await win.webContents.executeJavaScript(`
     (async () => {
       await new Promise(r => setTimeout(r, 500));
@@ -179,7 +169,6 @@ app.whenReady().then(async () => {
     afterRows
   );
 
-  /* ---------- 5. 主进程源码层面的守卫 ---------- */
   const fs = require('fs');
   const mainSrc = fs.readFileSync(path.join(ROOT, 'main', 'main.js'), 'utf8');
   const rendSrc = fs.readFileSync(path.join(ROOT, 'renderer', 'renderer.js'), 'utf8');

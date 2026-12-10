@@ -29,10 +29,12 @@ assert.ok(fs.existsSync(path.join(root, 'renderer', 'cloud-settings.js')));
 console.log('✓ cloud-ipc: 云同步模块文件齐全');
 
 const html = fs.readFileSync(path.join(root, 'renderer', 'index.html'), 'utf8');
-assert.ok(html.includes('data-spane="cloud"'));
+assert.ok(html.includes('data-spane="nclaccount"'));
+assert.ok(html.includes('data-scat="nclaccount"'));
+assert.ok(html.includes('NCL账号'));
 assert.ok(html.includes('cloud-settings.js'));
 assert.ok(html.includes('cloud-btn-sync'));
-console.log('✓ cloud-ipc: 设置页UI已接入');
+console.log('✓ cloud-ipc: 设置页NCL账号分类已接入');
 
 const allFiles = ['main/cloud-client.js', 'main/cloud-auth.js', 'main/cloud-sync.js',
   'renderer/cloud-settings.js'];

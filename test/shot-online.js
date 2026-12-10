@@ -1,4 +1,3 @@
-/* 联机页截图 */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');

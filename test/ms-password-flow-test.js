@@ -1,7 +1,3 @@
-/* 账号密码登录交互链路测试（mock 模式）：
- * 点登录 → 调主进程接口 → 刷新账户列表 → 密码框清空 → 提示成功
- *
- * 用法：xvfb-run -a node_modules/.bin/electron --no-sandbox test/ms-password-flow-test.js */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');

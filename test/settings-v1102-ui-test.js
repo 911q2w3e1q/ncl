@@ -1,6 +1,3 @@
-/* v1.10.2 设置页 UI 测试：存档管理 / 推理设备 / 语言资源
- *
- * 用法：xvfb-run -a build/electron-dists/linux-x64/electron --no-sandbox test/settings-v1102-ui-test.js */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');

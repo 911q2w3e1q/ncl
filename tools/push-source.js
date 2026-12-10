@@ -1,8 +1,3 @@
-#!/usr/bin/env node
-/* 推送源码到 GitHub
- *
- * 用法：node tools/push-source.js
- */
 'use strict';
 const { execSync } = require('child_process');
 const fs = require('fs');

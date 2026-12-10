@@ -3,6 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 
+const DEFAULT_URL = 'https://acc3017b2fd5712d7.app.workbuddy.host/?sharecode=WEESZBU7NF';
+
 function parseUrl(raw) {
   const u = new URL(raw);
   const sharecode = u.searchParams.get('sharecode') || '';
@@ -77,9 +79,9 @@ function post(cfg, apiPath, data, token) {
 function readConfig(configPath) {
   try {
     const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    return { url: String(raw.url || ''), autoSync: !!raw.autoSync };
+    return { url: String(raw.url || DEFAULT_URL), autoSync: !!raw.autoSync };
   } catch (e) {
-    return { url: '', autoSync: false };
+    return { url: DEFAULT_URL, autoSync: false };
   }
 }
 

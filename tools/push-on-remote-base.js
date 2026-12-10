@@ -1,8 +1,3 @@
-#!/usr/bin/env node
-/* 以远端当前 commit 为基线，把本地新增提交推到 GitHub（Git Data API）
- *
- * 用法：node tools/push-on-remote-base.js <分支> <文件...>
- */
 'use strict';
 
 const { execFileSync } = require('child_process');

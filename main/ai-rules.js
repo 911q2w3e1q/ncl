@@ -21,6 +21,16 @@ const RULES = [
     ],
   },
   {
+    id: 'module_resolution',
+    test: /ResolutionException|FindException|InvalidModuleDescriptor|LayerInstantiation|java\.module/i,
+    title: 'Java 模块解析失败（JPMS）',
+    detail: 'Java 9+ 模块系统解析模块图失败，通常是 mods 里存在重复 jar、两个 mod 导出了同一个包，或 Java 版本/模块参数不匹配。注意：异常消息里的 org.lwjgl.opengl 等包名只是模块名，不代表渲染出错。',
+    solutions: [
+      { title: '用推荐 Java 启动', detail: '按游戏版本切换 Java（1.16- 用 8，1.17 用 16，1.18~1.20.4 用 17，1.20.5+ 用 21）；Java 8 没有模块系统，可绕开此类冲突。', risk: 'low', actions: [] },
+      { title: '排查重复/冲突 jar', detail: '检查 mods 目录是否有重复或同名 jar、是否两个 mod 打包了相同的包；逐个移除测试。', risk: 'medium', actions: [] },
+    ],
+  },
+  {
     id: 'mixin',
     test: /Mixin apply failed|MixinTransformer|InvalidMixinException|mixin.*failed/i,
     title: 'Mixin 注入失败（模组冲突）',
@@ -41,7 +51,7 @@ const RULES = [
   },
   {
     id: 'loader_mismatch',
-    test: /net\.minecraftforge|net\.fabricmc|FabricLoader|ModLoadingException|mismatched|wrong loader/i,
+    test: /wrong loader|incompatible.*loader|loader.*(mismatch|not supported)|mod.*(fabric|forge).*(forge|fabric)|(fabric|forge).*mod.*(forge|fabric)|(?:is|was) loading (?:forge|fabric).*on (?:fabric|forge)/i,
     title: '模组加载器不匹配',
     detail: '装的是 Fabric 模组但游戏跑在 Forge（或反之），或者加载器版本与模组要求不一致。',
     solutions: [
@@ -50,7 +60,7 @@ const RULES = [
   },
   {
     id: 'lwjgl_gl',
-    test: /LWJGL|GLFW|OpenGL|OpenGL32|glfwGetProcAddress|NoSuchMethodError.*gl|lwjgl3/i,
+    test: /Failed to (create|initialize).*(OpenGL|window|context)|GLFW error|glfwInit.*fail|OpenGL.*(error|failed|not supported)|NoSuchMethodError.*glfw|Failed to set pixel format|GLX.*fail/i,
     title: '图形/OpenGL 初始化失败',
     detail: '游戏窗口创建失败，通常是显卡驱动过旧、不支持所需 OpenGL 版本，或软件渲染被禁用。',
     solutions: [
@@ -78,7 +88,7 @@ const RULES = [
   },
   {
     id: 'corrupt_world',
-    test: /Corrupt|chunk|Chunk|level\.dat|Already writing|NBT/i,
+    test: /(corrupt|damaged|invalid).*(chunk|level\.dat|region|nbt|world|save)|(chunk|level\.dat|region|nbt).*(corrupt|damaged|invalid|unreadable)|Exception.*(reading|loading).*(chunk|level\.dat|region)|Already writing.*(chunk|level)/i,
     title: '存档或区块数据损坏',
     detail: '世界存档的区块/NBT 数据异常，通常由断电、强制结束游戏或磁盘错误导致。',
     solutions: [
@@ -88,16 +98,16 @@ const RULES = [
   },
   {
     id: 'mixin_isolation',
-    test: /mixin.*(apply|transform).*fail/i,
-    title: '模组注入失败，建议启用隔离',
-    detail: '模组之间互相污染，启用「模组隔离」可让每个模组在独立类加载器中运行。',
+    test: /mixin.*(conflict|conflicting|duplicate target|already.*transform)/i,
+    title: 'Mixin 目标冲突',
+    detail: '两个模组同时尝试改写同一个类，导致 Mixin 注入冲突。',
     solutions: [
-      { title: '启用模组隔离', detail: '在「设置 → 版本设置 → 高级」勾选模组隔离。', risk: 'low', actions: [{ type: 'setIsolation', value: 'true' }] },
+      { title: '二分定位冲突模组', detail: '用二分法逐个禁用近期新增/改动过的模组，找出争抢改写同一目标类的两个模组，保留其一或更新到兼容版本。', risk: 'low', actions: [] },
     ],
   },
   {
     id: 'java_crash_generic',
-    test: /A fatal error has been detected|Java Virtual Machine|EXCEPTION_ACCESS_VIOLATION|#\s*SIGSEGV|fatal error/i,
+    test: /A fatal error has been detected|EXCEPTION_ACCESS_VIOLATION|EXCEPTION_ILLEGAL_INSTRUCTION|#\s*SIGSEGV|#\s*SIGBUS|Problematic frame:/i,
     title: 'JVM 崩溃（原生层）',
     detail: 'JVM 在本地代码层崩溃，通常与显卡驱动、原生库（LWJGL/OpenAL）或内存映射有关。',
     solutions: [
@@ -116,6 +126,20 @@ const RULES = [
     ],
   },
 ];
+
+function parseMemoryMB(args) {
+  const text = String(args || '');
+  const re = /-Xmx\s*(\d+)\s*([kKmMgG]?)(?![A-Za-z0-9])/g;
+  let last = null;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const n = parseFloat(m[1]);
+    const unit = (m[2] || '').toLowerCase();
+    const mb = unit === 'g' ? n * 1024 : unit === 'm' ? n : unit === 'k' ? n / 1024 : n / (1024 * 1024);
+    last = Math.round(mb);
+  }
+  return last;
+}
 
 function analyzeByRules(ctx) {
   const c = ctx || {};
@@ -171,13 +195,15 @@ function analyzeByRules(ctx) {
   }
 
   
-  const jvmArgs = (c.settings && c.settings.jvmArgs) || c.jvmArgs || '';
-  const memFromSettings = c.settings && c.settings.memory ? `-Xmx${c.settings.memory}M` : '';
-  const memMatch = /-Xmx(\d+)/.exec(`${jvmArgs} ${memFromSettings}`) || (c.memoryMB ? { 1: String(c.memoryMB) } : null);
-  if (memMatch && parseInt(memMatch[1], 10) < 2048 && !seen.has('oom')) {
+  const s = c.settings || {};
+  const jvmArgs = s.jvmArgs || (s.global && s.global.jvmArgs) || c.jvmArgs || '';
+  const memSetting = s.memory || (s.global && s.global.memory) || c.memoryMB;
+  const memFromSettings = memSetting ? `-Xmx${memSetting}M` : '';
+  const memMB = parseMemoryMB(`${memFromSettings} ${jvmArgs}`);
+  if (memMB != null && memMB < 2048 && !seen.has('oom')) {
     causes.push({
       title: '分配内存偏小',
-      detail: `当前 -Xmx${memMatch[1]}M 低于 2048M，1.12+ 版本及多数模组包建议至少 4G。`,
+      detail: `当前 -Xmx${memMB}M 低于 2048M，1.12+ 版本及多数模组包建议至少 4G。`,
     });
     solutions.push({
       title: '提高分配内存',
@@ -194,4 +220,4 @@ function analyzeByRules(ctx) {
   return { matched: causes.length > 0, causes, solutions, actions, summary };
 }
 
-module.exports = { analyzeByRules, RULES };
+module.exports = { analyzeByRules, RULES, parseMemoryMB };

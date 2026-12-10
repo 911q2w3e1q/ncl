@@ -1,4 +1,3 @@
-/* 测试用 preload：伪造 window.cube */
 'use strict';
 const { contextBridge } = require('electron');
 

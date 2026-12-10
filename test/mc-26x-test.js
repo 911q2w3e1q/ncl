@@ -1,4 +1,3 @@
-/* Minecraft 26.x 新版本号体系适配测试 */
 'use strict';
 process.env.CUBE_TEST_MODE = '1';
 const assert = require('assert');

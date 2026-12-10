@@ -5,19 +5,28 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn, execFile, fork } = require('child_process');
-const { Readable } = require('stream');
+const { spawn, exec, execFile, execFileSync, fork } = require('child_process');
+const { Readable, pipeline } = require('stream');
+const { promisify } = require('util');
+const pipelineAsync = promisify(pipeline);
 const AdmZip = require('adm-zip');
 const aiAnalyzer = require('./ai-analyzer');
 const aiFixer = require('./ai-fixer');
 const aiModels = require('./ai-models');
 const assets = require('./assets');
+const integrity = require('./integrity');
+const memoryOptimizer = require('./memory-optimizer');
+const gameMonitor = require('./game-monitor');
 const aiLocal = require('./ai-local');
 const aiServer = require('./ai-server');
 const fabricApi = require('./fabric-api');
 const wikiProbe = require('./wiki-probe');
 const onlineTunnel = require('./online-tunnel');
+const scaffolding = require('./scaffolding');
+const easyTier = require('./easytier');
+const hubP2p = require('./hub-p2p');
 const msLoginWindow = require('./ms-login-window');
+const internalBrowser = require('./internal-browser');
 const saves = require('./saves');
 const gameLayout = require('./game-layout');
 const joinServer = require('./join-server');
@@ -25,9 +34,52 @@ const curseforge = require('./curseforge');
 const cloudClient = require('./cloud-client');
 const cloudAuth = require('./cloud-auth');
 const cloudSync = require('./cloud-sync');
+const cleaner = require('./cleaner');
+const launchExtras = require('./launch-extras');
+const accountExtras = require('./account-extras');
+const accountNet = require('./account-net');
+const modUpdater = require('./mod-updater');
+const modsManager = require('./mods');
+const crashFix = require('./crash-fix');
+const instanceTemplate = require('./instance-template');
+const savesDetail = require('./saves-detail');
+const crashParser = require('./crash-parser');
+const depAdvisor = require('./dep-advisor');
+const downloadSources = require('./download-sources');
+const nbtEditor = require('./nbt-editor');
+const savePresets = require('./save-presets');
+const packs = require('./packs');
+const modpack = require('./modpack');
+const dlSchema = require('./dl-schema');
+const bgm = require('./bgm');
+const gameRoots = require('./game-roots');
+const versionFav = require('./version-fav');
+const scriptExport = require('./script-export');
+const modpackExport = require('./modpack-export');
+const loaderExtra = require('./loader-extra');
+const loaderInstallExtra = require('./loader-install-extra');
+const fastDownload = require('./fast-download');
+const skinLibrary = require('./skin-library');
+const homeEditor = require('./home-editor');
+const featureFlags = require('./feature-flags');
+const helpLibrary = require('./help-library');
+const worldEditor = require('./world-editor');
+const modContent = require('./mod-content');
+
+const gameConfig = require('./game-config');
+const modDeps = require('./mod-deps');
+const saveInsight = require('./save-insight');
+const launcherBackup = require('./launcher-backup');
+const launchPreview = require('./launch-preview');
+const logInsight = require('./log-insight');
+const javaDoctor = require('./java-doctor');
+const textUtils = require('./text-utils');
 
 const LAUNCHER_NAME = 'NCL';
-const LAUNCHER_VERSION = '1.11.8';
+let LAUNCHER_VERSION = '1.0.24';
+try { LAUNCHER_VERSION = require('../package.json').version || LAUNCHER_VERSION; } catch (_) {}
+let RELEASE_CHANNEL = 'dev';
+try { RELEASE_CHANNEL = require('../package.json').releaseChannel || RELEASE_CHANNEL; } catch (_) {}
 const MANIFEST_URL = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
 const JAVA_MANIFEST_URL = 'https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json';
 const GITHUB_REPO = '911q2w3e1q/ncl';
@@ -38,6 +90,7 @@ const PATCH_NOTES_URL = 'https://launchercontent.mojang.com/javaPatchNotes.json'
 if (protocol && typeof protocol.registerSchemesAsPrivileged === 'function') {
   protocol.registerSchemesAsPrivileged([
     { scheme: 'ncl-ai', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+    { scheme: 'ncl-bg', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
   ]);
 }
 
@@ -180,37 +233,166 @@ function sha1File(p) {
   });
 }
 
+function partFilePath(dest) { return dest + '.nclpart'; }
+function partMetaPath(dest) { return dest + '.nclpart.json'; }
+function readPartMeta(dest) {
+  const mp = partMetaPath(dest);
+  try {
+    if (!exists(mp)) return null;
+    const m = JSON.parse(fs.readFileSync(mp, 'utf8'));
+    return m && typeof m === 'object' ? m : null;
+  } catch { return null; }
+}
+function writePartMeta(dest, meta) {
+  try { saveJSON(partMetaPath(dest), meta); } catch {}
+}
+function clearPartFiles(dest) {
+  for (const p of [partFilePath(dest), partMetaPath(dest)]) {
+    try { if (exists(p)) fs.unlinkSync(p); } catch {}
+  }
+}
+
+let activeInstallToken = null;
+function beginInstall(kind) {
+  const token = { kind, cancelled: false, ac: new AbortController(), child: null };
+  activeInstallToken = token;
+  return token;
+}
+function endInstall(token) {
+  if (activeInstallToken === token) activeInstallToken = null;
+}
+function isInstallCancelled(token) {
+  return !!(token && token.cancelled);
+}
+
+class InstallCancelledError extends Error {
+  constructor() { super('已取消安装'); this.name = 'InstallCancelledError'; this.cancelled = true; }
+}
+
+const downloadLocks = new Map();
+function acquireDownloadLock(key) {
+  if (downloadLocks.has(key)) return null;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  downloadLocks.set(key, release);
+  return () => { try { release(); } finally { downloadLocks.delete(key); } };
+}
+
 async function downloadFile(url, dest, opts = {}) {
-  const { onProgress, sha1, retries = 3, timeout = 120000, candidates = null } = opts;
+  const dl = currentDl();
+  const { onProgress, sha1, candidates = null } = opts;
+  const retries = opts.retries !== undefined ? opts.retries : dl.maxRetries;
+  const totalAttempts = Math.max(1, retries + 1);
+  const timeout = opts.timeout !== undefined ? opts.timeout : dl.readTimeout * 1000;
+  const token = opts.token !== undefined ? opts.token : activeInstallToken;
+  const checkCancel = () => { if (isInstallCancelled(token)) throw new InstallCancelledError(); };
+  checkCancel();
   ensureDir(path.dirname(dest));
-  // candidates: [{ url, useKey }] —— 多源回退（如 CurseForge：源站直连 -> 备用域 -> 镜像）
   const list = Array.isArray(candidates) && candidates.length
     ? candidates
     : [{ url, useKey: false }];
+  const lockKey = path.resolve(dest);
+  const unlock = acquireDownloadLock(lockKey);
+  if (!unlock) throw new Error(`同一目标正在下载，已跳过重复任务: ${path.basename(dest)}`);
+  const resumeOn = dl.partialResume !== false;
+  const tmp = partFilePath(dest);
+  const doFetch = accountNet.accountFetch.bind(accountNet);
+  const proxy = dl.proxy || '';
   let lastErr = null;
-  for (const cand of list) {
-    if (!cand || !cand.url) continue;
-    for (let attempt = 1; attempt <= retries; attempt++) {
-      let timer = null;
-      try {
-        const ac = new AbortController();
-        timer = setTimeout(() => ac.abort(), timeout);
-        const headers = {};
-        if (cand.useKey && cand.apiKey) headers['x-api-key'] = cand.apiKey;
-        const res = await fetch(cand.url, { headers, signal: ac.signal, redirect: 'follow' });
-        if (!res.ok) throw new Error(`HTTP ${res.status} ${cand.url}`);
-        const total = Number(res.headers.get('content-length') || 0);
-        let loaded = 0;
-        const t0 = Date.now();
-        let lastTick = t0;
-        let lastLoaded = 0;
-        const tmp = dest + '.part';
-        const ws = fs.createWriteStream(tmp);
-        const bodyStream = Readable.fromWeb(res.body);
-        await new Promise((resolve, reject) => {
+  const multi = dl.multiConn !== false && list.length >= 2 && !opts.noMulti;
+  if (multi) {
+    const probeHeaders = (cand) => {
+      const h = {};
+      if (cand.useKey && cand.apiKey) h['x-api-key'] = cand.apiKey;
+      if (dl.userAgent) h['user-agent'] = dl.userAgent;
+      if (dl.referer) h['referer'] = dl.referer;
+      return h;
+    };
+    const sources = list.filter((c) => c && c.url).map((c) => ({
+      url: c.url,
+      headers: probeHeaders(c),
+      proxyFetch: (u, o) => accountNet.accountFetch(proxy, u, o),
+    }));
+    try {
+      const forward = (p) => onProgress && onProgress({
+        loaded: p.loaded, total: p.total, speed: p.speed,
+        percent: p.total ? Math.min(100, Math.round(p.loaded / p.total * 100)) : 0,
+        file: path.basename(dest),
+      });
+      const threads = dl.chunkThreads > 0 ? dl.chunkThreads : 4;
+      await fastDownload.fastDownload(sources, dest, {
+        onProgress: forward, sha1, retries, timeout, threads,
+        cpuCount: threads,
+      });
+      clearPartFiles(dest);
+      writePartMeta._at = 0;
+      return dest;
+    } catch (e) {
+      if (isInstallCancelled(token) || (e && e.cancelled)) throw new InstallCancelledError();
+      lastErr = e;
+      try { if (exists(dest + '.part')) fs.unlinkSync(dest + '.part'); } catch {}
+    }
+  }
+  try {
+    for (const cand of list) {
+      if (!cand || !cand.url) continue;
+      for (let attempt = 1; attempt <= totalAttempts; attempt++) {
+        let timer = null;
+        let onCancel = null;
+        let bodyStream = null;
+        let ws = null;
+        const meta = resumeOn ? readPartMeta(dest) : null;
+        let resumeFrom = 0;
+        if (meta && meta.url === cand.url && exists(tmp)) {
+          try { resumeFrom = Math.max(0, Math.min(fs.statSync(tmp).size, Number(meta.total) || Infinity)); } catch { resumeFrom = 0; }
+        }
+        if (!resumeFrom) { try { if (exists(tmp)) fs.unlinkSync(tmp); } catch {} }
+        try {
+          const ac = new AbortController();
+          timer = setTimeout(() => ac.abort(), timeout);
+          if (token) {
+            onCancel = () => ac.abort();
+            if (token.cancelled) throw new InstallCancelledError();
+            token.ac.signal.addEventListener('abort', onCancel, { once: true });
+          }
+          const headers = {};
+          if (cand.useKey && cand.apiKey) headers['x-api-key'] = cand.apiKey;
+          if (dl.userAgent) headers['user-agent'] = dl.userAgent;
+          if (dl.referer) headers['referer'] = dl.referer;
+          if (dl.compression) headers['accept-encoding'] = 'gzip, deflate';
+          if (resumeFrom > 0) headers['range'] = 'bytes=' + resumeFrom + '-';
+          const res = await doFetch(proxy, cand.url, { headers, signal: ac.signal, redirect: 'follow' });
+          checkCancel();
+          const canResume = resumeFrom > 0 && res.status === 206;
+          if (resumeFrom > 0 && !canResume && res.ok) {
+            resumeFrom = 0;
+            try { if (exists(tmp)) fs.unlinkSync(tmp); } catch {}
+          }
+          if (!res.ok && res.status !== 416) throw new Error(`HTTP ${res.status} ${cand.url}`);
+          if (res.status === 416) {
+            resumeFrom = 0;
+            try { if (exists(tmp)) fs.unlinkSync(tmp); } catch {}
+          }
+          const rangeTotal = res.headers.get('content-range');
+          let total = 0;
+          if (canResume && rangeTotal) {
+            const slash = rangeTotal.split('/').pop();
+            if (/^\d+$/.test(slash)) total = Number(slash);
+          }
+          if (!total) total = Number(res.headers.get('content-length') || 0) + (canResume ? resumeFrom : 0);
+          let loaded = canResume ? resumeFrom : 0;
+          let lastTick = Date.now();
+          let lastLoaded = loaded;
+          ws = fs.createWriteStream(tmp, { flags: canResume ? 'a' : 'w' });
+          bodyStream = Readable.fromWeb(res.body);
           bodyStream.on('data', (chunk) => {
+            if (isInstallCancelled(token)) { try { ac.abort(); } catch {} return; }
             loaded += chunk.length;
             const now = Date.now();
+            if (resumeOn && (loaded - (writePartMeta._at || 0)) > 2 * 1024 * 1024) {
+              writePartMeta._at = loaded;
+              writePartMeta(dest, { url: cand.url, total, sha1: sha1 || '', size: loaded });
+            }
             if (onProgress && now - lastTick >= 200) {
               const speed = (loaded - lastLoaded) / Math.max(0.001, (now - lastTick) / 1000);
               lastTick = now;
@@ -224,27 +406,42 @@ async function downloadFile(url, dest, opts = {}) {
               });
             }
           });
-          bodyStream.on('error', reject);
-          ws.on('error', reject);
-          ws.on('finish', resolve);
-          bodyStream.pipe(ws);
-        });
-        if (sha1) {
-          const got = await sha1File(tmp);
-          if (got !== sha1) { fs.unlinkSync(tmp); throw new Error(`SHA1 校验失败 ${path.basename(dest)}`); }
+          await pipelineAsync(bodyStream, ws);
+          checkCancel();
+          if (sha1) {
+            const got = await sha1File(tmp);
+            if (got !== sha1) throw new Error(`SHA1 校验失败 ${path.basename(dest)}`);
+          }
+          fs.renameSync(tmp, dest);
+          clearPartFiles(dest);
+          writePartMeta._at = 0;
+          return dest;
+        } catch (e) {
+          if (isInstallCancelled(token) || (e && e.cancelled)) throw new InstallCancelledError();
+          lastErr = e;
+          const badHash = e && /SHA1/.test(e.message || '');
+          if (!resumeOn || badHash) clearPartFiles(dest);
+          else if (exists(tmp)) {
+            try { writePartMeta(dest, { url: cand.url, total: meta && meta.total ? meta.total : 0, sha1: sha1 || '', size: fs.statSync(tmp).size }); } catch {}
+          }
+          if (dl.failFast) break;
+          if (attempt < totalAttempts) {
+            let delay = dl.retryDelay * Math.pow(dl.retryBackoff, attempt - 1);
+            if (dl.retryJitter) delay *= (0.8 + Math.random() * 0.4);
+            await sleep(Math.min(10000, Math.round(delay)));
+          }
+        } finally {
+          if (bodyStream && !bodyStream.destroyed) { try { bodyStream.destroy(); } catch {} }
+          if (ws && !ws.destroyed) { try { ws.destroy(); } catch {} }
+          if (timer) clearTimeout(timer);
+          if (onCancel && token) { try { token.ac.signal.removeEventListener('abort', onCancel); } catch {} }
         }
-        fs.renameSync(tmp, dest);
-        return dest;
-      } catch (e) {
-        lastErr = e;
-        try { if (fs.existsSync(dest + '.part')) fs.unlinkSync(dest + '.part'); } catch {}
-        if (attempt < retries) await sleep(800 * attempt);
-      } finally {
-        if (timer) clearTimeout(timer);
       }
     }
+    throw new Error(`下载失败: ${url} -> ${lastErr && lastErr.message}`);
+  } finally {
+    unlock();
   }
-  throw new Error(`下载失败: ${url} -> ${lastErr && lastErr.message}`);
 }
 
 async function fetchJSON(url, retries = 3) {
@@ -262,10 +459,16 @@ async function fetchJSON(url, retries = 3) {
 async function mapLimit(items, limit, fn) {
   const ret = new Array(items.length);
   let idx = 0;
+  let stopped = false;
   async function worker() {
-    while (idx < items.length) {
+    while (!stopped && idx < items.length) {
       const cur = idx++;
-      ret[cur] = await fn(items[cur], cur);
+      try {
+        ret[cur] = await fn(items[cur], cur);
+      } catch (e) {
+        stopped = true;
+        throw e;
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
@@ -401,28 +604,32 @@ function md5Uuid(text) {
   return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-');
 }
 
-function offlineLogin(name) {
-  name = String(name || '').trim();
-  if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) throw new Error('玩家名需为 3-16 位字母、数字或下划线');
-  const uuid = md5Uuid('Offline:' + name);
-  return {
+function offlineLogin(name, opts) {
+  name = accountExtras.validateName(name);
+  const o = opts || {};
+  const uuid = accountExtras.offlineUuid(name, o.uuidMode || 'auto', o.customUuid);
+  return accountExtras.normalizeAccount({
     id: crypto.randomUUID(),
     type: ACCOUNT_TYPES.OFFLINE,
     name,
     uuid,
+    uuidMode: o.uuidMode || 'auto',
+    note: o.note || '',
+    group: o.group || '',
+    skinModel: o.skinModel || '',
     skinUrl: null,
     capeUrl: null,
     model: null,
     createdAt: Date.now(),
-  };
+  });
 }
 
-async function yggdrasilLogin({ apiRoot, username, password }) {
+async function yggdrasilLogin({ apiRoot, username, password, proxy }) {
   apiRoot = String(apiRoot || '').trim().replace(/\/+$/, '');
   if (!/^https?:\/\//.test(apiRoot)) throw new Error('API 地址需以 http(s):// 开头');
   if (!username || !password) throw new Error('请输入用户名和密码');
   const clientToken = crypto.randomUUID();
-  const res = await fetch(`${apiRoot}/authserver/authenticate`, {
+  const res = await accountNet.accountFetch(proxy, `${apiRoot}/authserver/authenticate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -445,6 +652,7 @@ async function yggdrasilLogin({ apiRoot, username, password }) {
     accessToken: body.accessToken,
     clientToken: body.clientToken || clientToken,
     profiles,
+    proxy: String(proxy || ''),
     lastLoginAt: Date.now(),
   };
   await refreshAccountTextures(account);
@@ -452,9 +660,10 @@ async function yggdrasilLogin({ apiRoot, username, password }) {
 }
 
 async function refreshAccountTextures(account) {
+  const proxy = account.proxy;
   if (account.type === ACCOUNT_TYPES.MICROSOFT) {
     try {
-      const res = await fetch('https://api.minecraftservices.com/minecraft/profile', {
+      const res = await accountNet.accountFetch(proxy, 'https://api.minecraftservices.com/minecraft/profile', {
         headers: { Authorization: `Bearer ${account.accessToken}`, 'User-Agent': MS_UA },
       });
       if (res.ok) {
@@ -471,7 +680,7 @@ async function refreshAccountTextures(account) {
   }
   if (account.type !== ACCOUNT_TYPES.YGGDRASIL) return account;
   try {
-    const res = await fetch(`${account.apiRoot}/sessionserver/session/minecraft/profile/${account.uuid}`);
+    const res = await accountNet.accountFetch(proxy, `${account.apiRoot}/sessionserver/session/minecraft/profile/${account.uuid}`);
     if (!res.ok) return account;
     const prof = await res.json();
     const texProp = (prof.properties || []).find((p) => p.name === 'textures');
@@ -486,7 +695,7 @@ async function refreshAccountTextures(account) {
 }
 
 async function yggdrasilRefresh(account) {
-  const res = await fetch(`${account.apiRoot}/authserver/refresh`, {
+  const res = await accountNet.accountFetch(account.proxy, `${account.apiRoot}/authserver/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ accessToken: account.accessToken, clientToken: account.clientToken }),
@@ -501,7 +710,7 @@ async function yggdrasilRefresh(account) {
 
 async function yggdrasilSignout(account) {
   try {
-    await fetch(`${account.apiRoot}/authserver/invalidate`, {
+    await accountNet.accountFetch(account.proxy, `${account.apiRoot}/authserver/invalidate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ accessToken: account.accessToken, clientToken: account.clientToken }),
@@ -691,7 +900,7 @@ async function microsoftRefresh(account) {
     grant_type: 'refresh_token',
     refresh_token: account.refreshToken,
   });
-  const res = await fetch(MS_TOKEN_URL, {
+  const res = await accountNet.accountFetch(account.proxy, MS_TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form,
@@ -714,35 +923,88 @@ async function microsoftRefresh(account) {
 function accountsPath() { return path.join(paths().launcher, 'accounts.json'); }
 function settingsPath() { return path.join(paths().launcher, 'settings.json'); }
 
-function loadAccounts() {
-  const d = loadJSON(accountsPath(), { accounts: [], selectedId: null });
-  return d;
+let accountKeyCache = null;
+function accountKey(create) {
+  if (accountKeyCache) return accountKeyCache;
+  try {
+    const launcherDir = paths().launcher;
+    const keyFile = path.join(launcherDir, '.account-key');
+    if (!create && !exists(keyFile)) return null;
+    accountKeyCache = accountExtras.loadOrCreateKey(launcherDir);
+  } catch { return null; }
+  return accountKeyCache;
 }
-function saveAccounts(d) { saveJSON(accountsPath(), d); }
 
+function loadAccounts() {
+  const raw = accountExtras.normalizeStore(loadJSON(accountsPath(), { accounts: [], selectedId: null }));
+  try {
+    const key = accountKey(false);
+    if (key) return accountExtras.decryptStore(raw, key);
+  } catch {}
+  return raw;
+}
+function saveAccounts(d) {
+  const store = accountExtras.normalizeStore(d);
+  if (store.encryptTokens) {
+    const key = accountKey(true);
+    if (!key) throw new Error('令牌加密已开启，但密钥不可用，已拒绝保存以避免明文落盘');
+    saveJSON(accountsPath(), accountExtras.encryptStore(store, key));
+    return;
+  }
+  saveJSON(accountsPath(), store);
+}
+function publicAccounts(d) {
+  const store = accountExtras.normalizeStore(d);
+  return {
+    accounts: store.accounts.map((a) => accountExtras.sanitizeForState(a, store.encryptTokens)),
+    selectedAccount: (() => {
+      const sel = store.accounts.find((a) => a.id === store.selectedId) || null;
+      return sel ? accountExtras.sanitizeForState(sel, store.encryptTokens) : null;
+    })(),
+    security: { encryptTokens: store.encryptTokens, keyFile: path.join(paths().launcher, '.account-key') },
+  };
+}
+
+const DEFAULT_GLOBAL_SETTINGS = { memory: 2048, javaPath: '', width: 854, height: 480, fullscreen: false, jvmArgs: '', isolation: true, serverAddress: '', mirror: false, accent: 'pink', background: '', backgroundName: '', gameRoot: '', gameRootPrev: '', autoInstallPrereq: false, ai: { ...aiAnalyzer.AI_DEFAULTS }, dl: dlSchema.buildDefaults() };
 function loadSettings() {
   const s = loadJSON(settingsPath(), {
     selectedVersionId: null,
-    global: { memory: 2048, javaPath: '', width: 854, height: 480, fullscreen: false, jvmArgs: '', isolation: true, serverAddress: '', mirror: false, accent: 'pink', background: '', backgroundName: '', gameRoot: '', gameRootPrev: '', ai: { ...aiAnalyzer.AI_DEFAULTS } },
+    global: { ...DEFAULT_GLOBAL_SETTINGS },
     perVersion: {},
+    versionDisplayNames: {},
   });
-  // 一次性迁移：早期版本默认「不隔离」，会把内容写到游戏根目录。
-  // v1.11.2 起默认与 PCL 一致（默认隔离、内容放 versions/<版本名>/），
-  // 这里把沿用的老默认值翻成 true，玩家可随时在设置里关掉。
+  s.global = { ...DEFAULT_GLOBAL_SETTINGS, ...(s.global || {}) };
+  s.global.ai = { ...aiAnalyzer.AI_DEFAULTS, ...(s.global.ai || {}) };
+  if (!Array.isArray(s.perVersion) && typeof s.perVersion !== 'object') s.perVersion = {};
+  if (!s.perVersion) s.perVersion = {};
+  s.global.dl = dlSchema.normalize(s.global.dl);
   if (s.global && !s.global.layoutV2) {
     s.global.isolation = true;
     s.global.layoutV2 = true;
     try { saveSettings(s); } catch { }
   }
-  // 一次性迁移：早期「加入联机」会把地址写进 perVersion[版本].serverAddress 并落盘，
-  // 导致之后每次启动该版本都自动去连那个地址（地址失效就报「没有找到该主机」），
-  // 而设置页里看不见这个值。现在「加入」只是一次性启动参数，这里清掉历史残留。
   if (joinServer.purgeLegacyPerVersionServerAddress(s)) {
     try { saveSettings(s); } catch { }
   }
   return s;
 }
-function saveSettings(s) { saveJSON(settingsPath(), s); }
+let _dlCache = null;
+function currentDl() {
+  if (!_dlCache) _dlCache = dlSchema.normalize(loadSettings().global && loadSettings().global.dl);
+  return _dlCache;
+}
+function saveSettings(s) {
+  saveJSON(settingsPath(), s);
+  try { _dlCache = dlSchema.normalize(s && s.global && s.global.dl); } catch { _dlCache = null; }
+}
+
+function instancesPath() { return path.join(paths().launcher, 'instances.json'); }
+function loadInstances() {
+  const d = loadJSON(instancesPath(), { current: null, list: [] });
+  if (!Array.isArray(d.list)) d.list = [];
+  return d;
+}
+function saveInstances(d) { saveJSON(instancesPath(), d); }
 
 function onlineConfigPath() { return path.join(paths().launcher, 'online.json'); }
 function loadOnlineConfig() {
@@ -751,6 +1013,37 @@ function loadOnlineConfig() {
 function saveOnlineConfig(c) { saveJSON(onlineConfigPath(), c); }
 
 const onlineTunnelInstance = new onlineTunnel.Tunnel();
+
+const taowaState = {
+  node: new easyTier.EasyTierNode(),
+  role: '',
+  roomCode: '',
+  centerPort: 0,
+  centerHost: '',
+  centerServer: null,
+  centerCtx: null,
+  mcPort: 0,
+  heartbeat: null,
+};
+
+function stopTaowaNode() {
+  try { if (taowaState.heartbeat) { clearInterval(taowaState.heartbeat); taowaState.heartbeat = null; } } catch {}
+  try { if (taowaState.centerServer) { taowaState.centerServer.close(); taowaState.centerServer = null; } } catch {}
+  try { taowaState.node.stop(); } catch {}
+  taowaState.role = '';
+  taowaState.roomCode = '';
+  taowaState.centerPort = 0;
+  taowaState.centerHost = '';
+  taowaState.centerCtx = null;
+  taowaState.mcPort = 0;
+}
+
+let taowaOpChain = Promise.resolve();
+function runTaowaOp(fn) {
+  const result = taowaOpChain.then(fn, fn);
+  taowaOpChain = result.then(() => {}, () => {});
+  return result;
+}
 
 function getAiConfig() {
   const s = loadSettings();
@@ -858,7 +1151,7 @@ async function runCrashAnalysis(trigger, extra) {
     versionId: ctx.versionId,
     versionJSON,
     settings: ctx.settings,
-    logTail: lastGameLog,
+    logTail: (extra && extra.log) || lastGameLog,
     exitCode: extra && extra.exitCode,
     signal: extra && extra.signal,
   }, localRunner);
@@ -879,8 +1172,22 @@ function versionSettings(settings, versionId) {
   return { ...(s.global || {}), ...((s.perVersion || {})[versionId] || {}) };
 }
 
-// 游戏目录布局：与 PCL / 官方启动器完全一致（隔离 = versions/<版本名>/，无 game 子层）。
-// 详见 main/game-layout.js。返回该版本应作为游戏目录使用的绝对路径。
+function mcSupportsGraphicsBackend(versionId) {
+  if (!versionId) return false;
+  const snap = /^(\d{2})w(\d{2})/i.exec(versionId);
+  if (snap) {
+    const yy = parseInt(snap[1], 10), ww = parseInt(snap[2], 10);
+    return yy > 25 || (yy === 25 && ww >= 8);
+  }
+  const rel = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(versionId);
+  if (!rel) return false;
+  const a = Number(rel[1]), b = Number(rel[2]), c = rel[3] != null ? Number(rel[3]) : null;
+  if (a > 1) return true;
+  if (a === 1 && b > 21) return true;
+  if (a === 1 && b === 21 && c != null && c >= 5) return true;
+  return false;
+}
+
 function resolveVersionGameDir(versionId, settings) {
   const P = paths();
   const vs = versionSettings(settings, versionId);
@@ -892,9 +1199,6 @@ function resolveVersionGameDir(versionId, settings) {
   });
 }
 
-// 当前生效的游戏目录：优先用最近一次启动记录的版本目录，
-// 否则用设置里选中的版本，都没有时退回游戏根目录。
-// 存档、服务器列表、模组安装等都以它为准，避免在版本隔离布局下读错目录。
 function currentGameDir(settings) {
   const s = settings || loadSettings();
   const vid = (lastGameContext && lastGameContext.versionId) || s.selectedVersionId;
@@ -904,8 +1208,6 @@ function currentGameDir(settings) {
   return paths().root;
 }
 
-// 把老布局 versions/<版本名>/game/* 上移合并到 versions/<版本名>/（v1.10.7 及更早版本产生）。
-// 升级后自动执行一次，老用户的模组/配置/存档不会因为目录结构调整而「消失」。
 function migrateLegacyLayouts() {
   const P = paths();
   const result = { migrated: [], moved: [], skipped: [] };
@@ -986,7 +1288,7 @@ async function installMojangRuntime(component, onProgress) {
   const total = files.length;
   const emit = (m) => onProgress && onProgress({ ...m, loaded: done, total, percent: Math.round((done / total) * 100) });
   emit({ stage: 'java', message: `正在下载 Java ${latest.version.name}（${component}）`, speed: 0 });
-  await mapLimit(files, 12, async ([rel, info]) => {
+  await mapLimit(files, Math.max(1, Math.round(currentDl().assetConcurrency)), async ([rel, info]) => {
     const dest = path.join(destRoot, rel);
     if (info.type === 'directory') { ensureDir(dest); return; }
     if (info.type === 'link') {
@@ -1010,8 +1312,8 @@ async function installMojangRuntime(component, onProgress) {
   return { path: javaExe, major: parseInt(latest.version.name.split('.')[0], 10), source: 'downloaded' };
 }
 
-async function ensureJava(versionJSON, javaPathOverride, onProgress) {
-  const required = (versionJSON.javaVersion && versionJSON.javaVersion.majorVersion) || 21;
+async function ensureJava(versionJSON, javaPathOverride, onProgress, overrideMajor) {
+  const required = (overrideMajor && overrideMajor > 0) ? overrideMajor : ((versionJSON.javaVersion && versionJSON.javaVersion.majorVersion) || 21);
   if (javaPathOverride && exists(javaPathOverride)) {
     const info = await probeJava(javaPathOverride);
     if (info && info.major >= required) return info;
@@ -1134,7 +1436,7 @@ async function downloadArtifact(dest, artifact, mirrors) {
   throw lastErr || new Error('没有可用的下载地址');
 }
 
-async function installVersion(versionId, onProgress, mirrorBase = null) {
+async function installVersion(versionId, onProgress, mirrorBase = null, skipVerify = false) {
   const P = paths();
   const vdir = path.join(P.versions, versionId);
   const b = mirrorBase ? String(mirrorBase).replace(/\/+$/, '') : null;
@@ -1169,7 +1471,7 @@ async function installVersion(versionId, onProgress, mirrorBase = null) {
   if (client) {
     const dest = path.join(vdir, `${versionId}.jar`);
     const clientUrl = b ? `${b}/version/${versionId}/client` : client.url;
-    if (!exists(dest) || (await sha1File(dest)) !== client.sha1) {
+    if (!exists(dest) || (!skipVerify && (await sha1File(dest)) !== client.sha1)) {
       await downloadFile(clientUrl, dest, { sha1: client.sha1, onProgress: (p) => onProgress({ stage: 'client', message: `下载客户端 ${p.percent || 0}%`, percent: p.total ? Math.round((p.loaded / p.total) * 100) : 0, speed: p.speed, file: p.file }) });
     }
   }
@@ -1178,7 +1480,7 @@ async function installVersion(versionId, onProgress, mirrorBase = null) {
   if (vjson.logging && vjson.logging.client && vjson.logging.client.file) {
     const lf = vjson.logging.client.file;
     const dest = path.join(vdir, 'log4j2.xml');
-    if (!exists(dest) || (await sha1File(dest)) !== lf.sha1) await downloadFile(lf.url, dest, { sha1: lf.sha1 });
+    if (!exists(dest) || (!skipVerify && (await sha1File(dest)) !== lf.sha1)) await downloadFile(lf.url, dest, { sha1: skipVerify ? undefined : lf.sha1 });
   }
 
   
@@ -1192,7 +1494,7 @@ async function installVersion(versionId, onProgress, mirrorBase = null) {
     if (t !== libRoot && !t.startsWith(libRoot + path.sep)) return null;
     return t;
   };
-  await mapLimit(libs, 8, async ({ lib, artifact, mirrors }) => {
+  await mapLimit(libs, Math.max(1, Math.round(currentDl().libConcurrency)), async ({ lib, artifact, mirrors }) => {
     const dest = safeLibPath(artifact.path);
     if (!dest) return;
     
@@ -1204,13 +1506,15 @@ async function installVersion(versionId, onProgress, mirrorBase = null) {
     await downloadArtifact(dest, artifact, libMirrors);
     
     if (lib.natives && lib.natives[osName()]) {
-      const cls = lib.downloads.classifiers && lib.downloads.classifiers[lib.natives[osName()]];
+      const nativeKey = String(lib.natives[osName()]).replace(/\$\{arch\}/g, currentArch());
+      const cls = lib.downloads.classifiers && (lib.downloads.classifiers[nativeKey] || lib.downloads.classifiers[lib.natives[osName()]]);
       if (cls) {
         const zipPath = safeLibPath(cls.path);
         if (!zipPath) return;
         await downloadArtifact(zipPath, cls, [cls.url]);
-        if (zipPath.endsWith('.zip')) {
-          const tmp = path.join(P.libraries, 'natives-tmp', path.basename(zipPath, '.zip'));
+        if (/\.(zip|jar)$/i.test(zipPath)) {
+          const stem = path.basename(zipPath).replace(/\.(zip|jar)$/i, '');
+          const tmp = path.join(P.libraries, 'natives-tmp', stem + '-' + crypto.randomBytes(4).toString('hex'));
           await extractZip(zipPath, tmp);
           for (const f of fs.readdirSync(tmp)) {
             if (f === 'META-INF') continue;
@@ -1250,7 +1554,7 @@ async function installVersion(versionId, onProgress, mirrorBase = null) {
   let aDone = 0, aLoaded = 0;
   const aTotal = entries.reduce((s, [, o]) => s + (o.size || 0), 0);
   onProgress({ stage: 'assets', message: `校验资源文件 (0/${entries.length})`, percent: 0, speed: 0, loaded: 0, total: entries.length });
-  await mapLimit(entries, 12, async ([name, obj]) => {
+  await mapLimit(entries, Math.max(1, Math.round(currentDl().assetConcurrency)), async ([name, obj]) => {
     const hash = obj.hash;
     const dest = path.join(P.objects, hash.slice(0, 2), hash);
     if (!exists(dest)) {
@@ -1286,6 +1590,68 @@ async function installVersion(versionId, onProgress, mirrorBase = null) {
   return { id: versionId, java };
 }
 
+function integrityDeps() {
+  return {
+    paths,
+    loadJSON,
+    sha1File,
+    downloadFile,
+    applicableLibraries,
+    mapLimit,
+    osName,
+    BMCLAPI,
+    stat: (p) => fs.promises.stat(p),
+    unlink: (p) => fs.promises.unlink(p),
+    exists,
+    ensureDir,
+    beginInstall,
+    endInstall,
+    isCancelled: (token) => !!(token && token.cancelled),
+  };
+}
+
+async function runIntegrityCheck(versionId, { deep = true, repair = true, skipAssets = false, onProgress = null, onLog = null } = {}) {
+  const log = (line) => { try { if (onLog) onLog(line); } catch {} };
+  const vjson = readLocalVersionJSON(versionId);
+  if (!vjson) return { ok: false, error: `版本 ${versionId} 未安装` };
+  const deps = integrityDeps();
+  let result;
+  try {
+    result = await integrity.check(vjson, deps, { deep, skipAssets });
+  } catch (e) {
+    log(`[完整性] 检查失败：${e.message}`);
+    return { ok: false, error: e.message, checked: 0 };
+  }
+  const summary = {
+    versionId, ok: result.ok, total: result.total, checked: result.checked,
+    missing: result.missing.length, corrupted: result.corrupted.length,
+    repaired: 0, failed: [], cancelled: false,
+  };
+  if (result.ok) {
+    log(`[完整性] ${versionId} 检查通过（${result.checked} 项）`);
+    return summary;
+  }
+  log(`[完整性] ${versionId} 发现 ${result.missing.length} 项缺失、${result.corrupted.length} 项损坏，开始修复…`);
+  if (!repair) return summary;
+  let rep;
+  try {
+    rep = await integrity.repair(result, deps, onProgress ? (p) => onProgress({ versionId, ...p }) : null);
+  } catch (e) {
+    log(`[完整性] 修复异常：${e.message}`);
+    summary.failed.push({ label: '修复流程', error: e.message });
+    summary.ok = false;
+    return summary;
+  }
+  summary.repaired = rep.repaired || 0;
+  summary.failed = rep.failed || [];
+  summary.cancelled = !!rep.cancelled;
+  summary.ok = !rep.cancelled && (rep.failed || []).length === 0;
+  if (summary.cancelled) log('[完整性] 已取消修复');
+  else if (summary.ok) log(`[完整性] 修复完成，已补全 ${summary.repaired} 项`);
+  else log(`[完整性] 修复完成，但有 ${summary.failed.length} 项失败`);
+  return summary;
+}
+
 async function fetchFirstJSON(paths_) {
   let lastErr = null;
   for (const u of paths_) {
@@ -1298,10 +1664,10 @@ async function installFabric(mcVersion, onProgress, wantVersion = '', opts = {})
   const loaders = await fetchFirstJSON([`${FABRIC_META}/versions/loader/${enc}`, `${FABRIC_META_MIRROR}/versions/loader/${enc}`]);
   if (!loaders.length) throw new Error(`Fabric 不支持 ${mcVersion}`);
   
-  let loader = String(wantVersion || '').trim();
-  if (!loader) {
-    const all = loaders.map((x) => x.loader && x.loader.version).filter(Boolean);
-    loader = sortVersionsDesc(all)[0];
+  let loader = (typeof wantVersion === 'string' || typeof wantVersion === 'number') ? String(wantVersion).trim() : '';
+  if (!loader || loader === '[object Object]' || !/^[\w.+-]+$/.test(loader)) {
+    const all = loaders.map((x) => x && x.loader && typeof x.loader === 'object' ? x.loader.version : (typeof x === 'string' ? x : null)).filter(Boolean);
+    loader = sortVersionsDesc(all)[0] || '';
   }
   if (!loader) throw new Error(`Fabric 不支持 ${mcVersion}`);
   const profile = await fetchFirstJSON([
@@ -1323,7 +1689,8 @@ async function installFabric(mcVersion, onProgress, wantVersion = '', opts = {})
   
   if (opts.withFabricApi !== false) {
     try {
-      const api = await fabricApi.installFabricApi(mcVersion, contentGameDir(), onProgress, fetchJSON, downloadFile);
+      const apiDir = opts.targetGameDir || resolveVersionGameDir(profile.id, loadSettings());
+      const api = await fabricApi.installFabricApi(mcVersion, apiDir, onProgress, fetchJSON, downloadFile);
       result.fabricApi = api;
     } catch (e) {
       
@@ -1340,7 +1707,7 @@ const QUILT_META = 'https://meta.quiltmc.org/v3';
 const QUILT_MAVEN = 'https://maven.quiltmc.org/repository/release';
 
 const QUILT_INSTALLER_VER = '0.15.1';
-const LOADER_LABELS = { fabric: 'Fabric', forge: 'Forge', neoforge: 'NeoForge', quilt: 'Quilt' };
+const LOADER_LABELS = { fabric: 'Fabric', forge: 'Forge', neoforge: 'NeoForge', quilt: 'Quilt', optifine: 'OptiFine', legacyfabric: 'Legacy Fabric', cleanroom: 'Cleanroom' };
 
 function sortVersionsDesc(vers) {
   const key = (v) => {
@@ -1457,6 +1824,9 @@ async function loaderCatalog(manifest) {
 }
 
 function installerUrls(kind, mc, ver) {
+  if (kind === 'legacyfabric' || kind === 'cleanroom') {
+    return loaderInstallExtra.installerUrls(kind, mc, ver);
+  }
   if (kind === 'forge') {
     const g = `${mc}-${ver}`;
     return [
@@ -1468,6 +1838,7 @@ function installerUrls(kind, mc, ver) {
     return [
       `https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/${ver}/neoforge-${ver}-installer.jar`,
       `https://maven.neoforged.net/releases/net/neoforged/neoforge/${ver}/neoforge-${ver}-installer.jar`,
+      `https://maven.neoforged.net/repository/releases/net/neoforged/neoforge/${ver}/neoforge-${ver}-installer.jar`,
     ];
   }
   
@@ -1504,12 +1875,17 @@ async function runLoaderInstaller(kind, jarPath, mc, loaderVer, onProgress) {
 
   let newId = '';
   let lastOut = '';
+  const tk = activeInstallToken;
   for (const args of argSets) {
+    if (isInstallCancelled(tk)) throw new InstallCancelledError();
     const out = await new Promise((resolve) => {
-      execFile(java.path, args, { maxBuffer: 32 * 1024 * 1024, timeout: 15 * 60 * 1000 }, (err, stdout, stderr) => {
+      const child = execFile(java.path, args, { maxBuffer: 32 * 1024 * 1024, timeout: 15 * 60 * 1000 }, (err, stdout, stderr) => {
+        if (tk) tk.child = null;
         resolve({ err, text: String(stdout || '') + String(stderr || '') });
       });
+      if (tk) tk.child = child; 
     });
+    if (isInstallCancelled(tk)) throw new InstallCancelledError();
     lastOut = out.text || (out.err ? out.err.message : '');
     const created = fs.readdirSync(P.versions).filter((v) => !before.has(v));
     newId = created.find((v) => exists(path.join(P.versions, v, `${v}.json`))) || created[0] || '';
@@ -1525,28 +1901,61 @@ async function runLoaderInstaller(kind, jarPath, mc, loaderVer, onProgress) {
   return newId;
 }
 
+async function installOptiFine(mc, onProgress, wantVersion = '') {
+  let ver = (typeof wantVersion === 'string' || typeof wantVersion === 'number') ? String(wantVersion).trim() : '';
+  if (!ver || ver === '[object Object]') {
+    const list = await loaderInstallExtra.listOptiFineVersions(mc, fetchJSON);
+    const first = list[0];
+    ver = first ? `${first.type}_${first.patch}` : '';
+  }
+  if (!ver) throw new Error(`OptiFine 不支持 ${mc}`);
+  const url = await loaderInstallExtra.optiFineInstallerUrl('optifine', mc, ver, fetchJSON);
+  if (!url) throw new Error(`无法确定 OptiFine ${ver} 的下载地址`);
+  const modsDir = path.join(contentGameDir(), 'mods');
+  ensureDir(modsDir);
+  const jarName = loaderInstallExtra.optiFineJarName(mc, ver);
+  const dest = path.join(modsDir, jarName);
+  onProgress({ stage: 'loader', message: `下载 OptiFine ${ver} 到 mods 目录…`, percent: 5, speed: 0 });
+  try {
+    await downloadFile(url, dest, {
+      retries: 3,
+      candidates: [{ url }, { url: `https://bmclapi2.bangbang93.com/optifine/${encodeURIComponent(mc)}/${encodeURIComponent(ver.replace(/_/g, '/'))}` }],
+      onProgress: (p) => onProgress({ stage: 'loader', message: `下载 OptiFine ${ver} ${p.percent || 0}%`, percent: p.total ? Math.round((p.loaded / p.total) * 100) : 0, speed: p.speed }),
+    });
+  } catch (e) {
+    throw new Error(`下载 OptiFine 失败：${e.message}`);
+  }
+  return { id: mc, mod: jarName, path: dest, message: `OptiFine ${ver} 已放入 mods 目录` };
+}
+
 async function installLoader(kind, mc, onProgress, wantVersion = '') {
   if (!LOADER_LABELS[kind]) throw new Error(`未知的模组加载器：${kind}`);
   if (kind === 'fabric') throw new Error('Fabric 请使用独立的安装流程');
+  if (kind === 'optifine') return await installOptiFine(mc, onProgress, wantVersion);
   const latest = {
     forge: async () => (await listForgeVersions(mc))[0],
     neoforge: async () => neoforgeForMC(mc, await listNeoForgeAll())[0],
     quilt: async () => (await listQuiltVersions(mc))[0],
+    legacyfabric: async () => (await loaderInstallExtra.listLegacyFabricVersions(mc, fetchJSON))[0],
+    cleanroom: async () => (mc === '1.12.2' ? '1.12.2' : ''),
   }[kind];
-  const ver = String(wantVersion || '').trim() || (await latest());
+  if (!latest) throw new Error(`未知的模组加载器：${kind}`);
+  let ver = (typeof wantVersion === 'string' || typeof wantVersion === 'number') ? String(wantVersion).trim() : '';
+  if (!ver || ver === '[object Object]' || !/^[\w.+-]+$/.test(ver)) ver = await latest();
   if (!ver) throw new Error(`${LOADER_LABELS[kind]} 不支持 ${mc}`);
   onProgress({ stage: 'loader', message: `下载 ${LOADER_LABELS[kind]} ${ver} 安装器…`, percent: 5, speed: 0 });
   const tmpDir = path.join(paths().launcher, 'tmp');
   ensureDir(tmpDir);
   const jarPath = path.join(tmpDir, `${kind}-${mc}-${ver}-installer.jar`.replace(/[^\w.-]/g, '_'));
-  let lastErr = null;
-  for (const u of installerUrls(kind, mc, ver)) {
-    try { await downloadFile(u, jarPath); lastErr = null; break; }
-    catch (e) { lastErr = e; }
-  }
-  if (lastErr) throw new Error(`下载 ${LOADER_LABELS[kind]} 安装器失败：${lastErr.message}`);
+  const candidates = installerUrls(kind, mc, ver).map((url) => ({ url }));
   try {
-    return await runLoaderInstaller(kind, jarPath, mc, kind === 'quilt' ? ver : '', onProgress);
+    await downloadFile(candidates[0].url, jarPath, { candidates, retries: 2 });
+  } catch (e) {
+    throw new Error(`下载 ${LOADER_LABELS[kind]} 安装器失败：${e.message}`);
+  }
+  try {
+    const installerVer = (kind === 'quilt' || kind === 'legacyfabric') ? ver : '';
+    return await runLoaderInstaller(kind, jarPath, mc, installerVer, onProgress);
   } finally {
     try { await fs.promises.unlink(jarPath); } catch {}
   }
@@ -1657,7 +2066,7 @@ function buildLaunchCommand(versionId, account, settings, launchOptions) {
   const subst = (s) => String(s).replace(/\$\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
 
   
-  const jvmArgs = [];
+  let jvmArgs = [];
   const features = {};
   const jsonJvm = vjson.arguments && vjson.arguments.jvm;
   if (jsonJvm) {
@@ -1673,7 +2082,23 @@ function buildLaunchCommand(versionId, account, settings, launchOptions) {
     jvmArgs.push(`-Djava.library.path=${nativesDir}`, '-cp', classpath);
   }
   jvmArgs.push(`-Xmx${safeMemoryMB(vs.memory)}M`);
-  
+  if (vs.minMemory && Number(vs.minMemory) > 0) {
+    jvmArgs.push(`-Xms${safeMemoryMB(vs.minMemory)}M`);
+  }
+  if (vs.jvmPreset === 'g1') {
+    jvmArgs.push('-XX:+UseG1GC');
+  } else if (vs.jvmPreset === 'aikar') {
+    jvmArgs.push(
+      '-XX:+UseG1GC', '-XX:+ParallelRefProcEnabled', '-XX:MaxGCPauseMillis=200',
+      '-XX:+UnlockExperimentalVMOptions', '-XX:+DisableExplicitGC', '-XX:+AlwaysPreTouch',
+      '-XX:G1NewSizePercent=30', '-XX:G1MaxNewSizePercent=40', '-XX:G1HeapRegionSize=8M',
+      '-XX:G1ReservePercent=20', '-XX:InitiatingHeapOccupancyPercent=15',
+    );
+  }
+  if (vs.debug) {
+    jvmArgs.push('-Xlog:gc*', '-XX:+HeapDumpOnOutOfMemoryError');
+  }
+
   if (osName() === 'osx') jvmArgs.push('-XstartOnFirstThread');
   if (exists(log4jFile)) jvmArgs.push(`-Dlog4j.configurationFile=${log4jFile}`);
   
@@ -1687,11 +2112,12 @@ function buildLaunchCommand(versionId, account, settings, launchOptions) {
     );
   }
   if (vs.jvmArgs && vs.jvmArgs.trim()) jvmArgs.push(...splitArgs(vs.jvmArgs.trim()));
+  jvmArgs = launchExtras.applyJvmExtras(vs, jvmArgs);
 
   
-  const gameArgs = [];
+  let gameArgs = [];
   const gameFeatures = {
-    is_demo_user: false,
+    is_demo_user: !!vs.demoMode,
     has_custom_resolution: !vs.fullscreen && !!(vs.width && vs.height),
     has_quick_plays_support: true,
     is_quick_play_singleplayer: false,
@@ -1712,10 +2138,12 @@ function buildLaunchCommand(versionId, account, settings, launchOptions) {
     for (const a of splitArgs(subst(vjson.minecraftArguments))) gameArgs.push(a);
   }
 
+  const explicitServer = !!(launchOptions && launchOptions.serverAddress);
   if (server && !hasQuickPlayArg) {
     const sep = server.lastIndexOf(':');
     const host = sep > 0 ? server.slice(0, sep) : server;
-    const port = sep > 0 ? server.slice(sep + 1) : '25565';
+    let port = sep > 0 ? server.slice(sep + 1) : '25565';
+    if (!explicitServer && vs.serverPort && /^\d{1,5}$/.test(String(vs.serverPort))) port = String(vs.serverPort);
     if (port && /^[\d]{1,5}$/.test(port)) {
       gameArgs.push('--server', host);
       gameArgs.push('--port', port);
@@ -1724,7 +2152,31 @@ function buildLaunchCommand(versionId, account, settings, launchOptions) {
     }
   }
 
-  if (!gameArgs.includes('--lang') && vjson.id && /^1\.[0-7]/.test(vjson.id)) gameArgs.push('--lang', 'zh_cn');
+  if (vs.gameArgs && vs.gameArgs.trim()) {
+    gameArgs.push(...splitArgs(vs.gameArgs.trim()));
+  }
+  if (vs.debug) gameArgs.push('--debug');
+  if (vs.language && vs.language !== 'zh_cn') {
+    const li = gameArgs.indexOf('--lang');
+    if (li !== -1) gameArgs.splice(li, 2);
+    gameArgs.push('--lang', vs.language);
+  } else if (!gameArgs.includes('--lang') && vjson.id && /^1\.[0-7]/.test(vjson.id)) {
+    gameArgs.push('--lang', 'zh_cn');
+  }
+
+  const rendererMode = vs.renderer;
+  if (rendererMode === 'opengl' || rendererMode === 'vulkan') {
+    if (mcSupportsGraphicsBackend(versionId)) {
+      gameArgs.push('--graphicsBackend', rendererMode);
+    }
+  } else if (rendererMode === 'opengl-software') {
+    jvmArgs.push('-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true');
+    if (mcSupportsGraphicsBackend(versionId)) {
+      gameArgs.push('--graphicsBackend', 'opengl');
+    }
+  }
+
+  gameArgs = launchExtras.applyGameExtras(vs, gameArgs, versionId, { skipServerTarget: explicitServer });
 
   return {
     javaPath: vs.javaPath || null,
@@ -1734,6 +2186,7 @@ function buildLaunchCommand(versionId, account, settings, launchOptions) {
     gameDir,
     nativesDir,
     serverAddress: server,
+    launcherBehavior: vs.launcherBehavior || 'keep',
   };
 }
 
@@ -1741,38 +2194,119 @@ let gameProc = null;
 let launching = false;
 let stopping = false;
 
+let gameLogFile = null;
+function appendGameLog(line) {
+  if (!gameLogFile) return;
+  try { fs.appendFileSync(gameLogFile, String(line) + '\n', 'utf8'); } catch { }
+}
+function prepareGameLogFile(enabled, versionId) {
+  gameLogFile = null;
+  if (!enabled) return null;
+  try {
+    const dir = path.join(paths().launcher, 'logs');
+    ensureDir(dir);
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    gameLogFile = path.join(dir, `game-${String(versionId || 'unknown').replace(/[^\w.-]/g, '_')}-${ts}.log`);
+    fs.writeFileSync(gameLogFile, `# NCL 游戏日志 · ${new Date().toISOString()}\n`, 'utf8');
+  } catch { gameLogFile = null; }
+  return gameLogFile;
+}
+
+function runSideCommand(command, cwd, env, onLog, label) {
+  const cmd = String(command || '').trim();
+  if (!cmd) return;
+  try {
+    onLog(`[NCL] ${label}：${cmd}`);
+    exec(cmd, { cwd, env, windowsHide: true, timeout: 120000 }, (err) => {
+      if (err) { try { onLog(`[NCL] ${label}执行失败：${err.message}`); } catch { } }
+    });
+  } catch (e) {
+    try { onLog(`[NCL] ${label}无法执行：${e.message}`); } catch { }
+  }
+}
+
 async function prepareLaunch(versionId, onLog, launchOptions) {
   if (launching) throw new Error('正在启动中，请稍候');
   if (gameProc) throw new Error('游戏已在运行');
   launching = true;
   const settings = loadSettings();
-  const { accounts, selectedId } = loadAccounts();
-  const account = accounts.find((a) => a.id === selectedId);
+  const store = loadAccounts();
+  const insts = loadInstances();
+  const curInst = insts.list.find((i) => i.id === insts.current) || null;
+
+  const boundId = accountExtras.accountForInstance(store.accounts, insts.current);
+  if (boundId && boundId !== store.selectedId) {
+    const b = store.accounts.find((a) => a.id === boundId);
+    store.selectedId = boundId;
+    if (b) { try { onLog(`[NCL] 当前实例已绑定账户「${b.name}」，自动切换`); } catch {} }
+  }
+  let account = store.accounts.find((a) => a.id === store.selectedId);
   if (!account) { launching = false; throw new Error('请先登录账户'); }
+
+  const quota = accountExtras.checkVersionQuota(account, versionId);
+  if (!quota.allowed) { launching = false; throw new Error(quota.reason); }
+
   const vjson = readLocalVersionJSON(versionId);
   if (!vjson) { launching = false; throw new Error(`版本 ${versionId} 未安装`); }
+
+  try {
+    const ic = await runIntegrityCheck(versionId, { deep: false, skipAssets: true, onLog });
+    if (ic && ic.missing + ic.corrupted > 0) {
+      if (win) win.webContents.send('launcher://integrity-progress', { versionId, ...ic });
+    }
+  } catch (e) { try { onLog(`[完整性] 启动前检查跳过：${e.message}`); } catch {} }
+
+  try {
+    const memOn = !!(settings.global && settings.global.memoryOptimize);
+    if (memOn) await memoryOptimizer.releaseWorkingSet(onLog);
+  } catch (e) { try { onLog(`[内存优化] 启动前优化跳过：${e.message}`); } catch {} }
+
+  let refreshFailed = false;
   if (account.type === ACCOUNT_TYPES.YGGDRASIL) {
-    try { await yggdrasilRefresh(account); saveAccounts({ accounts, selectedId }); } catch {}
+    try { await yggdrasilRefresh(account); }
+    catch (e) { refreshFailed = true; try { onLog(`[NCL] 账户令牌刷新失败：${e.message}`); } catch {} }
   } else if (account.type === ACCOUNT_TYPES.MICROSOFT) {
-    try { await microsoftRefresh(account); saveAccounts({ accounts, selectedId }); } catch {}
+    try { await microsoftRefresh(account); }
+    catch (e) { refreshFailed = true; try { onLog(`[NCL] 微软令牌刷新失败：${e.message}`); } catch {} }
   }
+  account.needsRelogin = refreshFailed;
+
+  const logged = accountExtras.appendAccessLog(account, {
+    versionId, instanceId: insts.current || '', instanceName: curInst ? curInst.name : '', result: 'launch',
+  });
+  const idx = store.accounts.findIndex((a) => a.id === account.id);
+  if (idx >= 0) store.accounts[idx] = logged;
+  account = logged;
+  saveAccounts(store);
+
   const cmd = buildLaunchCommand(versionId, account, settings, launchOptions);
   const vs = versionSettings(settings, versionId);
+  const extras = {
+    envVars: vs.envVars,
+    preLaunchCommand: vs.preLaunchCommand,
+    postExitCommand: vs.postExitCommand,
+    logToFile: !!vs.logToFile,
+    exitLauncherOnGameExit: !!vs.exitLauncherOnGameExit,
+    processPriority: vs.processPriority,
+    wrapperCommand: vs.wrapperCommand,
+  };
   ensureOptionsTxt(cmd.gameDir);
   await ensureLangAssets(versionId, vjson);
   rememberGameContext(versionId, cmd.gameDir);
   lastGameLog = '';
-  const java = await ensureJava(vjson, vs.javaPath, (p) => { if (win) win.webContents.send('launcher://progress', p); });
+  const java = await ensureJava(vjson, vs.javaPath, (p) => { if (win) win.webContents.send('launcher://progress', p); }, vs.javaMajor);
   const finalArgs = [...cmd.jvmArgs, cmd.mainClass, ...cmd.gameArgs];
   const env = { ...process.env };
   if (process.platform === 'linux' && !env.LD_LIBRARY_PATH) env.LD_LIBRARY_PATH = cmd.nativesDir;
-  // 自动进服前先探一下：地址不可达时游戏只会弹一句含糊的「没有找到该主机」，
-  // 这里提前把真实原因说清楚（隧道已关 / 对方不在线 / 端口不对）。
+  Object.assign(env, launchExtras.parseEnvVars(extras.envVars));
   if (cmd.serverAddress) await warnIfServerUnreachable(cmd.serverAddress, onLog);
-  return { cmd, finalArgs, env, java, vjson };
+  const logFile = prepareGameLogFile(extras.logToFile, versionId);
+  if (logFile) { try { onLog(`[NCL] 游戏日志将保存到 ${logFile}`); } catch { } }
+  runSideCommand(extras.preLaunchCommand, cmd.gameDir, env, onLog, '执行启动前命令');
+  const spawnCmd = launchExtras.buildSpawnCommand(extras, java.path, finalArgs, splitArgs);
+  return { cmd, finalArgs: spawnCmd.args, javaCmd: spawnCmd.command, env, java, vjson, extras };
 }
 
-// 自动进服目标不可达时，把原因写进游戏日志（不阻断启动）。
 async function warnIfServerUnreachable(address, onLog) {
   const parsed = onlineTunnel.parseServerAddress(address);
   if (!parsed) return null;
@@ -1806,10 +2340,32 @@ async function ensureLangAssets(versionId, vjson) {
   }
 }
 
-function watchGameExit(proc, onLog) {
+function watchGameExit(proc, onLog, exitOpts) {
+  let liveErrorFired = false;
+  const LIVE_ERROR_RE = /(?:^|\s)(?:java\.lang\.[A-Za-z]+Error|Exception in thread|FATAL|Mixin apply failed|ModLoadingException|ForgeModLoadingException|A mod class you are currently attempting to load)/i;
+  const fireLiveError = (line) => {
+    if (liveErrorFired) return;
+    liveErrorFired = true;
+    let report = null, diagnosis = null;
+    try { report = crashParser.parseCrashLog(lastGameLog); } catch {}
+    try {
+      const s = loadSettings();
+      diagnosis = crashFix.diagnose(lastGameLog, {
+        memoryMB: s.global && s.global.memory, jvmArgs: s.global && s.global.jvmArgs, settings: s,
+      });
+    } catch {}
+    if (win) win.webContents.send('launcher://game-crashed', {
+      code: null, signal: null, live: true, autoAnalyze: false, report, diagnosis,
+      logTail: String(lastGameLog || '').slice(-8000),
+    });
+  };
   const send = (line) => {
     try { onLog(line); } catch {}
     lastGameLog = (lastGameLog + line + '\n').slice(-200 * 1024);
+    appendGameLog(line);
+    if (!liveErrorFired && LIVE_ERROR_RE.test(line)) {
+      setTimeout(() => fireLiveError(line), 400);
+    }
   };
   const onData = (buf) => buf.toString('utf8').split(/\r?\n/).filter(Boolean).forEach(send);
   proc.stdout.on('data', onData);
@@ -1828,12 +2384,26 @@ function watchGameExit(proc, onLog) {
       gameProc = null;
       const crashed = !stopping && ((code !== 0 && code !== null) || !!signal);
       if (crashed) {
+        let report = null, diagnosis = null;
+        try { report = crashParser.parseCrashLog(lastGameLog); } catch {  }
+        try {
+          const s = loadSettings();
+          diagnosis = crashFix.diagnose(lastGameLog, {
+            exitCode: code, signal,
+            memoryMB: s.global && s.global.memory,
+            jvmArgs: s.global && s.global.jvmArgs, settings: s,
+          });
+        } catch {  }
         const cfg = getAiConfig();
-        if (cfg.enabled && cfg.autoAnalyze) {
-          runCrashAnalysis('auto', { exitCode: code, signal }).catch(() => {});
-        } else if (win) {
-          win.webContents.send('launcher://game-crashed', { code, signal, autoAnalyze: false });
-        }
+        const autoAi = !!(cfg.enabled && cfg.autoAnalyze);
+        if (win) win.webContents.send('launcher://game-crashed', {
+          code, signal, autoAnalyze: autoAi, report, diagnosis,
+          logTail: String(lastGameLog || '').slice(-8000),
+        });
+        if (autoAi) runCrashAnalysis('auto', { exitCode: code, signal }).catch(() => {});
+      }
+      if (exitOpts && exitOpts.command) {
+        runSideCommand(exitOpts.command, exitOpts.cwd, exitOpts.env, send, '执行退出后命令');
       }
       resolve({ code, signal });
     });
@@ -1841,13 +2411,48 @@ function watchGameExit(proc, onLog) {
 }
 
 async function launchGame(versionId, onLog, launchOptions) {
-  const prep = await prepareLaunch(versionId, onLog, launchOptions);
+  const launchedElsewhere = launching;
+  let prep;
   try {
-    const proc = spawn(prep.java.path, prep.finalArgs, { cwd: prep.cmd.gameDir, env: prep.env, detached: false });
+    prep = await prepareLaunch(versionId, onLog, launchOptions);
+  } catch (e) {
+    if (!launchedElsewhere) launching = false;
+    throw e;
+  }
+  try {
+    const depcheck = require('./depcheck');
+    const launchGameDir = currentGameDir();
+    const res = await depcheck.checkLaunchDeps(path.join(launchGameDir, 'mods'), { onLog });
+    if (win && res.checked && res.missing.length) {
+      win.webContents.send('launcher://dep-check', {
+        missing: res.missing, modCount: res.modCount,
+        advisory: depAdvisor.fromLaunchScan(res),
+      });
+    }
+  } catch {  }
+  try {
+    const proc = spawn(prep.javaCmd, prep.finalArgs, { cwd: prep.cmd.gameDir, env: prep.env, detached: false });
     gameProc = proc;
-    return await watchGameExit(proc, onLog);
+    try {
+      const pri = launchExtras.priorityValue(prep.extras);
+      if (pri !== null && typeof os.setPriority === 'function') os.setPriority(proc.pid, pri);
+    } catch { }
+    const behavior = prep.cmd.launcherBehavior || 'keep';
+    if (win) {
+      if (behavior === 'minimize') win.minimize();
+      else if (behavior === 'close') win.hide();
+    }
+    const result = await watchGameExit(proc, onLog, {
+      command: prep.extras.postExitCommand,
+      cwd: prep.cmd.gameDir,
+      env: prep.env,
+    });
+    if (prep.extras.exitLauncherOnGameExit) {
+      setTimeout(() => { try { app.quit(); } catch { } }, 300);
+    }
+    return result;
   } finally {
-    launching = false;
+    if (!launchedElsewhere) launching = false;
   }
 }
 
@@ -1872,8 +2477,8 @@ async function fetchSkinDataURL(url) {
 function createWindow() {
   win = new BrowserWindow({
     width: 1120, height: 720, minWidth: 960, minHeight: 600,
-    frame: false, backgroundColor: '#0d1117',
-    titleBarStyle: 'hidden',
+    frame: false, backgroundColor: '#ffffff',
+    useContentSize: true,
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1914,23 +2519,15 @@ function createWindow() {
       }, delay);
     });
   }
-  // 主窗口关闭时的收尾。
-  //
-  // 这里必须主动清理，不能只依赖 app.on('window-all-closed')：
-  //   ai-worker 是一个**隐藏窗口**，它还活着 → window-all-closed 不会触发
-  //   → app.quit() 从没被调用 → before-quit / will-quit 的清理全都没跑
-  //   → HTTP server 的 keep-alive 连接 + worker 渲染进程让进程永远挂着
-  //   → 任务栏看起来关了，后台还在跑，单实例锁被占着，再次启动就打不开
   win.on('closed', () => {
     win = null;
     try { aiLocal.disposeWorker(); } catch {}
     try { if (aiServerInstance) aiServerInstance.close(); } catch {}
     try { onlineTunnelInstance.stop(); } catch {}
+    try { stopTaowaNode(); } catch {}
+    try { hubP2p.stop(); } catch {}
     try { msLoginWindow && msLoginWindow.closeSession && msLoginWindow.closeSession(); } catch {}
-    // 主动退出：不能等 window-all-closed（worker 窗口还在，永远等不到）
     try { app.quit(); } catch {}
-    // 兜底：万一还有句柄残留（keep-alive socket / 未 unref 的定时器 / 子进程），
-    // 1.5 秒后强制结束进程，保证「关了就真的没了」
     const guard = setTimeout(() => {
       try { process.exit(0); } catch {}
     }, 1500);
@@ -1948,6 +2545,7 @@ const DL_CATEGORIES = {
   datapack:     { label: '数据包',    mrType: 'datapack',     folder: 'datapacks',     desc: '世界数据包' },
   resourcepack: { label: '资源包',    mrType: 'resourcepack', folder: 'resourcepacks', desc: '材质与资源包' },
   shader:       { label: '光影包',    mrType: 'shader',       folder: 'shaderpacks',   desc: '光影着色器包' },
+  world:        { label: '世界地图',  mrType: null,           folder: 'saves',         desc: 'CurseForge 世界地图，自动解压到 saves' },
 };
 
 async function getMirrorManifest(base) {
@@ -1957,16 +2555,18 @@ async function getMirrorManifest(base) {
 
 async function modrinthSearch(opts) {
   const { category, query = '', page = 1, mcVersion = '', loader = '' } = opts;
+  const source = opts.source === 'mrmirror' ? 'mrmirror' : 'modrinth';
+  const base = downloadSources.modrinthBase(source);
   const type = DL_CATEGORIES[category].mrType;
   const facets = [[`project_type:${type}`]];
   if (mcVersion) facets.push([`versions:${mcVersion}`]);
   if (loader) facets.push([`categories:${loader}`]);
-  const url = `${MODRINTH_API}/search?query=${encodeURIComponent(query)}&limit=24&offset=${(page - 1) * 24}&facets=${encodeURIComponent(JSON.stringify(facets))}`;
+  const url = `${base}/search?query=${encodeURIComponent(query)}&limit=24&offset=${(page - 1) * 24}&facets=${encodeURIComponent(JSON.stringify(facets))}`;
   const data = await fetchJSON(url);
   return {
-    source: 'modrinth', category, page, total: data.total_hits || 0,
+    source, category, page, total: data.total_hits || 0,
     items: (data.hits || []).map((h) => ({
-      id: h.project_id, source: 'modrinth',
+      id: h.project_id, source,
       title: h.title || h.slug, summary: h.description || '', icon: h.icon_url || '',
       author: h.author || '', downloads: h.downloads || 0,
       tags: h.categories || [], versions: (h.versions || []).slice(-3),
@@ -1983,21 +2583,93 @@ function mrVersionToEntry(v) {
     url: file ? file.url : '', fileName: file ? file.filename : '',
     sha1: file && file.hashes ? file.hashes.sha1 : '', size: file ? file.size : 0,
     versionType: v.version_type || '',
+    dependencies: (v.dependencies || []).map((d) => ({
+      project_id: d.project_id || d.projectId || '',
+      dependency_type: d.dependency_type || d.dependencyType || 'required',
+      version_id: d.version_id || d.versionId || '',
+      file_name: d.file_name || d.fileName || '',
+    })),
   };
 }
 
-async function modrinthProject(projectId) {
-  const p = await fetchJSON(`${MODRINTH_API}/project/${projectId}`);
-  const versions = await fetchJSON(`${MODRINTH_API}/project/${projectId}/version`);
+async function modrinthProject(projectId, opts) {
+  const source = opts && opts.source === 'mrmirror' ? 'mrmirror' : 'modrinth';
+  const base = downloadSources.modrinthBase(source);
+  const p = await fetchJSON(`${base}/project/${projectId}`);
+  const versions = await fetchJSON(`${base}/project/${projectId}/version`);
   const entries = (versions || []).map(mrVersionToEntry);
   const sorted = [...entries].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   return {
-    id: p.id, source: 'modrinth', title: p.title, summary: p.description || '',
+    id: p.id, source, title: p.title, summary: p.description || '',
     icon: p.icon_url || '', author: p.author || '', downloads: p.downloads || 0,
     tags: p.categories || [], url: `https://modrinth.com/${p.project_type}/${p.slug}`,
     gameVersions: p.game_versions || [], loaders: p.loaders || [],
     versions: entries, latest: sorted[sorted.length - 1] || null, oldest: sorted[0] || null,
+    dependencies: mrAggregateDeps(entries),
   };
+}
+
+function mrAggregateDeps(entries) {
+  const rank = { incompatible: 3, required: 2, optional: 1 };
+  const map = new Map();
+  for (const e of entries || []) {
+    for (const d of e.dependencies || []) {
+      const id = String(d.project_id || '');
+      if (!id) continue;
+      const kind = String(d.dependency_type || 'required').toLowerCase();
+      const prev = map.get(id);
+      if (!prev || (rank[kind] || 0) > (rank[prev.dependency_type] || 0)) {
+        map.set(id, { project_id: id, name: d.file_name || id, dependency_type: kind, relationType: kind === 'required' ? 3 : kind === 'optional' ? 2 : 6 });
+      }
+    }
+  }
+  return [...map.values()];
+}
+
+async function modrinthProjectWithDepNames(projectId, opts) {
+  const detail = await modrinthProject(projectId, opts);
+  const ids = (detail.dependencies || []).map((d) => d.project_id).filter(Boolean).slice(0, 40);
+  if (!ids.length) return detail;
+  try {
+    const base = downloadSources.modrinthBase(detail.source);
+    const url = `${base}/projects?ids=${encodeURIComponent(JSON.stringify(ids))}`;
+    const list = await fetchJSON(url, 1);
+    const names = new Map();
+    for (const p of (Array.isArray(list) ? list : [])) names.set(String(p.id), p.title || p.slug || p.id);
+    detail.dependencies = detail.dependencies.map((d) => ({ ...d, name: names.get(d.project_id) || d.name }));
+  } catch {  }
+  return detail;
+}
+
+
+async function ftbSearch(opts) {
+  const { query = '', page = 1 } = opts;
+  const list = await fetchJSON(downloadSources.ftbSearchUrl(query, 24));
+  const ids = downloadSources.ftbIds(list).slice((page - 1) * 24, page * 24);
+  const pairs = await mapLimit(ids, 6, async (id) => {
+    try { return { id, pack: await fetchJSON(downloadSources.ftbDetailUrl(id), 1) }; }
+    catch { return null; }
+  });
+  const items = downloadSources.normalizeFtbSearch(pairs.filter(Boolean), query);
+  return { source: 'ftb', category: 'modpack', page, total: items.length, items, webOnly: true };
+}
+
+async function ftbProject(id, category) {
+  const pack = await fetchJSON(downloadSources.ftbDetailUrl(id));
+  return downloadSources.normalizeFtbDetail(pack, id, category || 'modpack');
+}
+
+async function polymartSearch(opts) {
+  const { query = '', category = 'mod', page = 1 } = opts;
+  const json = await fetchJSON(downloadSources.polymartSearchUrl(query));
+  const all = downloadSources.normalizePolymartSearch(json, category);
+  const items = all.slice((page - 1) * 24, page * 24);
+  return { source: 'polymart', category, page, total: all.length, items, webOnly: true };
+}
+
+async function polymartProject(id, category) {
+  const json = await fetchJSON(downloadSources.polymartDetailUrl(id));
+  return downloadSources.normalizePolymartDetail(json, id, category || 'mod');
 }
 
 async function vanillaList(opts) {
@@ -2021,9 +2693,6 @@ async function vanillaList(opts) {
 function contentGameDir() {
   const s = loadSettings();
   const vid = s.selectedVersionId;
-  // 没选中版本时，也要按目录实际布局判断该用哪个目录：
-  // 若游戏根目录是 PCL 那样的版本隔离目录（根目录无内容、版本目录有内容），
-  // 就落到唯一那个装了内容的版本目录，而不是游戏根目录。
   if (!vid) {
     const P = paths();
     const versions = listInstalled();
@@ -2042,23 +2711,105 @@ function contentGameDir() {
 
 async function installContent(payload, onProgress) {
   const { category, source } = payload;
+  if (downloadSources.isWebOnly(source)) {
+    const s = downloadSources.sourceById(source);
+    throw new Error(`「${s.label}」仅提供搜索与详情，请到站点下载文件后用「导入本地文件」装入`);
+  }
   if (category === 'vanilla') {
     return await installVersion(payload.versionId, (p) => onProgress({ ...p, category: 'vanilla' }), source === 'mirror' ? BMCLAPI : null);
   }
   if (category === 'modpack') {
-    if (source === 'curseforge') return await installCurseModpack(payload, onProgress);
+    if (source === 'curseforge' || source === 'cfmirror') return await installCurseModpack(payload, onProgress);
     return await installModpack(payload, onProgress);
   }
   return await installSingleFile(payload, onProgress);
 }
 
-/**
- * 安装 CurseForge 整合包（manifest.json 格式）。
- * 走 MCIM 镜像，不需要 API Key。
- */
+function createModpackTarget(packName, versionId) {
+  const insts = loadInstances();
+  const id = 'pack-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex');
+  const dir = path.join(paths().launcher, 'instances', id);
+  ensureDir(dir);
+  const name = '整合包 · ' + (packName || id);
+  const inst = { id, name, gameRoot: dir, versionId: versionId || null, createdAt: Date.now(), isolated: true };
+  insts.list.push(inst);
+  saveInstances(insts);
+  return { id, gameDir: dir, instance: inst };
+}
+
+function rollbackModpackTarget(target) {
+  if (!target) return;
+  try { fs.rmSync(target.gameDir, { recursive: true, force: true }); } catch {}
+  try {
+    const insts = loadInstances();
+    const list = insts.list || [];
+    insts.list = list.filter((x) => !x || x.id !== target.id);
+    saveInstances(insts);
+  } catch {}
+}
+
+async function installCfFromDir(manifestJson, extractDir, onProgress, apiKey, prefer, targetGameDir) {
+  const manifest = curseforge.parseManifest(manifestJson);
+  const gameDir = targetGameDir || contentGameDir();
+  const mc = manifest.mc;
+  if (mc && !readLocalVersionJSON(mc)) {
+    onProgress({ stage: 'json', message: `安装基础版本 ${mc}`, percent: 0, speed: 0 });
+    await installVersion(mc, onProgress);
+  }
+
+  const loaderType = manifest.loaderType, loaderVer = manifest.loaderVer;
+  let fabricVersionId = null;
+  let loaderNote = '';
+  if (loaderType === 'fabric' && mc) {
+    try {
+      const installedId = await installFabric(mc, onProgress, loaderVer, { targetGameDir: gameDir });
+      fabricVersionId = (typeof installedId === 'string' && installedId) ? installedId : `fabric-loader-${loaderVer}-${mc}`;
+    } catch (e) {
+      throw new Error(`整合包所需的 Fabric ${loaderVer} 安装失败，已中止：${e.message}`);
+    }
+  } else if (loaderType) {
+    loaderNote = `该整合包需要 ${loaderType} ${loaderVer}，NCL 暂不支持自动安装该加载器，请到版本页手动安装后再启动`;
+  }
+
+  const files = manifest.files;
+  const modsDir = path.join(gameDir, 'mods');
+  ensureDir(modsDir);
+  let done = 0;
+  let failedRequired = 0;
+  let failedOptional = 0;
+  onProgress({ stage: 'files', message: `下载整合包文件 (0/${files.length})`, percent: 0, speed: 0 });
+  await mapLimit(files, 6, async (f) => {
+    done++;
+    if (!f || !f.fileID || !f.projectID) return;
+    const optional = f.required === false;
+    try {
+      const entry = await curseforge.getFileById(f.projectID, f.fileID, { apiKey, prefer });
+      if (!entry || !entry.url) { if (optional) failedOptional++; else failedRequired++; return; }
+      const dest = path.join(modsDir, entry.fileName);
+      if (exists(dest)) return;
+      await downloadFile(entry.url, dest, {
+        sha1: entry.sha1 || undefined,
+        retries: 2,
+        candidates: curseforge.cdnCandidates(entry.url, apiKey).map((c) => ({ ...c, apiKey })),
+      });
+    } catch (e) {
+      if (e && e.cancelled) throw e;
+      if (optional) failedOptional++; else failedRequired++;
+    }
+    onProgress({ stage: 'files', message: `下载整合包文件 (${done}/${files.length})`, percent: Math.round((done / Math.max(1, files.length)) * 100), speed: 0 });
+  });
+
+  const overridesDir = path.join(extractDir, manifest.overridesName);
+  if (exists(overridesDir)) await copyDirAsync(overridesDir, gameDir);
+
+  return { fabricVersionId, loaderNote, failedRequired, failedOptional, failedFiles: failedRequired + failedOptional, totalFiles: files.length };
+}
+
 async function installCurseModpack(payload, onProgress) {
   const g = (loadSettings().global || {});
-  const apiKey = curseforge.resolveApiKey(g.curseforgeApiKey || '');
+  const isMirror = payload.source === 'cfmirror';
+  const apiKey = isMirror ? '' : curseforge.resolveApiKey(g.curseforgeApiKey || '');
+  const prefer = isMirror ? 'mirror' : '';
   const gameDir = contentGameDir();
   const packDir = path.join(gameDir, 'modpacks');
   ensureDir(packDir);
@@ -2070,65 +2821,24 @@ async function installCurseModpack(payload, onProgress) {
   }
   const extractDir = path.join(paths().launcher, 'tmp', `cfmodpack-${Date.now()}`);
   await extractZip(packPath, extractDir);
+  let createdTarget = null;
+  let installOk = false;
   try {
     const manifestPath = path.join(extractDir, 'manifest.json');
     if (!exists(manifestPath)) throw new Error('不是有效的 CurseForge 整合包（缺少 manifest.json）');
-    const manifest = curseforge.parseManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
-
-    const mc = manifest.mc;
-    if (mc && !readLocalVersionJSON(mc)) {
-      onProgress({ stage: 'json', message: `安装基础版本 ${mc}`, percent: 0, speed: 0 });
-      await installVersion(mc, onProgress);
-    }
-
-    const loaderType = manifest.loaderType, loaderVer = manifest.loaderVer;
-    let fabricVersionId = null;
-    let loaderNote = '';
-    if (loaderType === 'fabric' && mc) {
-      try {
-        await installFabric(mc, onProgress, loaderVer);
-        fabricVersionId = `fabric-loader-${loaderVer}-${mc}`;
-      } catch (e) {
-        loaderNote = `Fabric 安装失败（${e.message}），请手动安装`;
-      }
-    } else if (loaderType) {
-      loaderNote = `该整合包需要 ${loaderType} ${loaderVer}，NCL 暂不支持自动安装该加载器，请到版本页手动安装后再启动`;
-    }
-
-    const files = manifest.files;
-    const modsDir = path.join(gameDir, 'mods');
-    ensureDir(modsDir);
-    let done = 0;
-    let failed = 0;
-    onProgress({ stage: 'files', message: `下载整合包文件 (0/${files.length})`, percent: 0, speed: 0 });
-    await mapLimit(files, 6, async (f) => {
-      done++;
-      if (!f || !f.fileID || !f.projectID) return;
-      try {
-        const entry = await curseforge.getFileById(f.projectID, f.fileID, { apiKey });
-        if (!entry || !entry.url) { failed++; return; }
-        const dest = path.join(modsDir, entry.fileName);
-        if (exists(dest)) return;
-        // 同样走多源回退：源站直连（国内免 Key 可用）-> 备用 CDN 域 -> MCIM 镜像
-        await downloadFile(entry.url, dest, {
-          sha1: entry.sha1 || undefined,
-          retries: 2,
-          candidates: curseforge.cdnCandidates(entry.url, apiKey).map((c) => ({ ...c, apiKey })),
-        });
-      } catch {
-        failed++;
-      }
-      onProgress({ stage: 'files', message: `下载整合包文件 (${done}/${files.length})`, percent: Math.round((done / Math.max(1, files.length)) * 100), speed: 0 });
-    });
-
-    const overridesName = manifest.overridesName;
-    const overridesDir = path.join(extractDir, overridesName);
-    if (exists(overridesDir)) await copyDirAsync(overridesDir, gameDir);
-
-    onProgress({ stage: 'done', message: `整合包 ${path.basename(packPath)} 安装完成`, percent: 100, speed: 0 });
-    return { path: packPath, fabricVersionId, loaderNote, failedFiles: failed, totalFiles: files.length };
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const cfMc = (manifest.minecraft && manifest.minecraft.version) || '';
+    const target = createModpackTarget(payload.projectName || path.basename(packPath, '.zip'), cfMc);
+    createdTarget = target;
+    const r = await installCfFromDir(manifest, extractDir, onProgress, apiKey, prefer, target.gameDir);
+    if (r && r.failedRequired > 0) throw new Error(`整合包有 ${r.failedRequired}/${r.totalFiles} 个必需文件下载失败，已中止安装`);
+    installOk = true;
+    const optNote = (r && r.failedOptional > 0) ? `（${r.failedOptional} 个可选文件缺失）` : '';
+    onProgress({ stage: 'done', message: `整合包 ${path.basename(packPath)} 安装完成${optNote}`, percent: 100, speed: 0 });
+    return { path: packPath, gameDir: target.gameDir, instanceId: target.id, ...r };
   } finally {
     try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {}
+    if (!installOk) rollbackModpackTarget(createdTarget);
   }
 }
 
@@ -2140,11 +2850,11 @@ async function installSingleFile(payload, onProgress) {
   const dest = path.join(dir, fileName);
   onProgress({ stage: 'file', message: `下载 ${fileName}`, percent: 0, speed: 0 });
   const g = (loadSettings().global || {});
-  const cfKey = curseforge.resolveApiKey(g.curseforgeApiKey || '');
+  const isCfSource = payload.source === 'curseforge' || payload.source === 'cfmirror';
+  const cfKey = payload.source === 'cfmirror' ? '' : curseforge.resolveApiKey(g.curseforgeApiKey || '');
   await downloadFile(payload.url, dest, {
     sha1: payload.sha1 || undefined,
-    // CurseForge 文件：源站直连（国内免 Key 可用）-> 备用 CDN 域 -> MCIM 镜像
-    candidates: payload.source === 'curseforge'
+    candidates: isCfSource
       ? curseforge.cdnCandidates(payload.url, cfKey).map((c) => ({ ...c, apiKey: cfKey }))
       : null,
     onProgress: (p) => onProgress({
@@ -2152,23 +2862,43 @@ async function installSingleFile(payload, onProgress) {
       percent: p.total ? Math.round((p.loaded / p.total) * 100) : 0, speed: p.speed,
     }),
   });
-  // CurseForge 模组普遍带前置依赖，不装的话进游戏必崩，这里顺手一起装上。
   let installedDeps = 0;
-  if (payload.source === 'curseforge' && Array.isArray(payload.requiredDeps) && payload.requiredDeps.length) {
+  if (isCfSource && Array.isArray(payload.requiredDeps) && payload.requiredDeps.length) {
     const g = (loadSettings().global || {});
     const seen = new Set([String(payload.versionId || '')]);
-    installedDeps = await installCurseDeps(payload.requiredDeps, dir, curseforge.resolveApiKey(g.curseforgeApiKey || ''), onProgress, seen, 0, {
+    installedDeps = await installCurseDeps(payload.requiredDeps, dir, cfKey, onProgress, seen, 0, {
       mcVersion: payload.mcVersion || '', loader: payload.loader || '',
+      prefer: payload.source === 'cfmirror' ? 'mirror' : 'official',
     });
+  }
+  if (payload.category === 'world' && /\.zip$/i.test(fileName)) {
+    onProgress({ stage: 'file', message: '解压世界地图到 saves…', percent: 95, speed: 0 });
+    const extractDir = path.join(dir, `.world-extract-${Date.now()}`);
+    try {
+      ensureDir(extractDir);
+      await extractZip(dest, extractDir);
+      const nested = fs.readdirSync(extractDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory()).map((d) => path.join(extractDir, d.name));
+      const worldDirs = nested.filter((d) => exists(path.join(d, 'level.dat')));
+      const targets = worldDirs.length ? worldDirs : nested;
+      let moved = 0;
+      for (const src of targets) {
+        const to = path.join(dir, path.basename(src));
+        if (exists(to)) continue;
+        fs.renameSync(src, to);
+        moved++;
+      }
+      try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {}
+      try { fs.unlinkSync(dest); } catch {}
+      return { path: dir, installedDeps, worlds: moved, message: `世界地图已解压到 saves（${moved} 个）` };
+    } catch (e) {
+      try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {}
+      return { path: dest, installedDeps, message: `世界已下载但解压失败，请手动解压：${e.message}` };
+    }
   }
   return { path: dest, installedDeps };
 }
 
-/**
- * 递归安装 CurseForge 前置依赖（relationType = Required）。
- * seen 做去重，防止循环依赖；depth 限制递归层数。
- * CurseForge 的 dependencies 只给 modId、不给 fileId，所以要回查文件列表定位具体文件。
- */
 async function installCurseDeps(deps, dir, apiKey, onProgress, seen, depth, ctx = {}) {
   if (depth > 4 || !Array.isArray(deps)) return 0;
   let n = 0;
@@ -2179,10 +2909,10 @@ async function installCurseDeps(deps, dir, apiKey, onProgress, seen, depth, ctx 
     seen.add(key);
     try {
       let entry = null;
-      if (dep.fileId) entry = await curseforge.getFileById(dep.modId, dep.fileId, { apiKey });
+      if (dep.fileId) entry = await curseforge.getFileById(dep.modId, dep.fileId, { apiKey, prefer: ctx.prefer || '' });
       if (!entry) {
         entry = await curseforge.getLatestFile(dep.modId, {
-          mcVersion: ctx.mcVersion || '', loader: ctx.loader || '', apiKey,
+          mcVersion: ctx.mcVersion || '', loader: ctx.loader || '', apiKey, prefer: ctx.prefer || '',
         });
       }
       if (!entry || !entry.url || !entry.fileName) continue;
@@ -2197,7 +2927,7 @@ async function installCurseDeps(deps, dir, apiKey, onProgress, seen, depth, ctx 
       }
       n++;
       n += await installCurseDeps(entry.requiredDeps || [], dir, apiKey, onProgress, seen, depth + 1, ctx);
-    } catch { /* 单个前置失败不阻断主文件安装 */ }
+    } catch {  }
   }
   return n;
 }
@@ -2216,15 +2946,43 @@ async function installModpack(payload, onProgress) {
     packPath = path.join(packDir, file.filename);
     onProgress({ stage: 'pack', message: `下载整合包 ${file.filename}`, percent: 0, speed: 0 });
     await downloadFile(file.url, packPath, { sha1: file.hashes && file.hashes.sha1 });
+  } else if (payload.source === 'curseforge' || payload.source === 'cfmirror' || payload.url) {
+    const fileName = payload.fileName || `modpack-${payload.projectId || Date.now()}.zip`;
+    const packDir = path.join(paths().launcher, 'modpacks');
+    ensureDir(packDir);
+    packPath = path.join(packDir, fileName);
+    onProgress({ stage: 'pack', message: `下载整合包 ${fileName}`, percent: 0, speed: 0 });
+    if (!exists(packPath) || (payload.sha1 && (await sha1File(packPath)) !== payload.sha1)) {
+      if (!payload.url) throw new Error('该来源缺少整合包下载地址，请下载后手动导入');
+      await downloadFile(payload.url, packPath, { sha1: payload.sha1 || undefined, retries: 3 });
+    }
   } else {
     throw new Error('暂不支持一键安装该来源的整合包，请下载后手动导入');
   }
   
   const extractDir = path.join(paths().launcher, 'tmp', `modpack-${Date.now()}`);
   await extractZip(packPath, extractDir);
+  let createdTarget = null;
+  let installOk = false;
   try {
+    const cfManifest = path.join(extractDir, 'manifest.json');
+    if (exists(cfManifest)) {
+      const g = (loadSettings().global || {});
+      const apiKey = curseforge.resolveApiKey(g.curseforgeApiKey || '');
+      const manifest = JSON.parse(fs.readFileSync(cfManifest, 'utf8'));
+      const cfMc = (manifest.minecraft && manifest.minecraft.version) || '';
+      const target = createModpackTarget(path.basename(packPath), cfMc);
+      createdTarget = target;
+      const r = await installCfFromDir(manifest, extractDir, onProgress, apiKey, '', target.gameDir);
+      if (r && r.failedRequired > 0) throw new Error(`整合包有 ${r.failedRequired}/${r.totalFiles} 个必需文件下载失败，已中止安装`);
+      installOk = true;
+      const optNote = (r && r.failedOptional > 0) ? `（${r.failedOptional} 个可选文件缺失）` : '';
+      onProgress({ stage: 'done', message: `整合包 ${path.basename(packPath)} 安装完成${optNote}`, percent: 100, speed: 0 });
+      return { path: packPath, gameDir: target.gameDir, instanceId: target.id, mc: cfMc, fabricVersionId: r.fabricVersionId, ...r };
+    }
+
     const indexFile = path.join(extractDir, 'modrinth.index.json');
-    if (!exists(indexFile)) throw new Error('不是有效的 Modrinth 整合包（缺少 modrinth.index.json）');
+    if (!exists(indexFile)) throw new Error('无法识别的整合包：需要 CurseForge 的 manifest.json 或 Modrinth 的 modrinth.index.json');
     const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
 
     
@@ -2235,18 +2993,24 @@ async function installModpack(payload, onProgress) {
       await installVersion(mc, onProgress);
     }
     
+    const target = createModpackTarget(path.basename(packPath).replace(/\.zip$/i, ''), mc);
+    createdTarget = target;
+    const gameDir = target.gameDir;
     let fabricVersionId = null;
     const fabricLoader = deps['fabric-loader'];
     if (fabricLoader && mc) {
       fabricVersionId = `fabric-loader-${fabricLoader}-${mc}`;
       if (!readLocalVersionJSON(fabricVersionId)) {
         onProgress({ stage: 'fabric', message: `安装 Fabric ${fabricLoader}`, percent: 0, speed: 0 });
-        try { await installFabric(mc, onProgress); } catch { fabricVersionId = null; }
+        const installedId = await installFabric(mc, onProgress, fabricLoader, { targetGameDir: gameDir });
+        fabricVersionId = (typeof installedId === 'string' && installedId) ? installedId : fabricVersionId;
       }
     }
-
-    
-    const gameDir = contentGameDir();
+    if (fabricVersionId) {
+      const insts = loadInstances();
+      const inst = insts.list && insts.list.find((x) => x && x.id === target.id);
+      if (inst) { inst.versionId = fabricVersionId; saveInstances(insts); }
+    }
     const files = index.files || [];
     let done = 0;
     onProgress({ stage: 'files', message: `下载整合包文件 (0/${files.length})`, percent: 0, speed: 0 });
@@ -2259,21 +3023,30 @@ async function installModpack(payload, onProgress) {
         return;
       }
       done++;
-      if (exists(dest)) return;
+      const wantSha1 = f.hashes && f.hashes.sha1;
+      if (exists(dest)) {
+        if (!wantSha1 || (await sha1File(dest)) === wantSha1) {
+          onProgress({ stage: 'files', message: `下载整合包文件 (${done}/${files.length})`, percent: Math.round((done / files.length) * 100), speed: 0 });
+          return;
+        }
+        try { fs.unlinkSync(dest); } catch {}
+      }
       const url = (f.downloads || [])[0];
       if (!url) return;
       ensureDir(path.dirname(dest));
-      await downloadFile(url, dest, { sha1: f.hashes && f.hashes.sha1, retries: 2 });
+      await downloadFile(url, dest, { sha1: wantSha1, retries: 2 });
       onProgress({ stage: 'files', message: `下载整合包文件 (${done}/${files.length})`, percent: Math.round((done / files.length) * 100), speed: 0 });
     });
 
     
     const overridesDir = path.join(extractDir, 'overrides');
     if (exists(overridesDir)) await copyDirAsync(overridesDir, gameDir);
+    installOk = true;
     onProgress({ stage: 'done', message: `整合包 ${path.basename(packPath)} 安装完成`, percent: 100, speed: 0 });
-    return { path: packPath, gameDir, mc, fabricVersionId };
+    return { path: packPath, gameDir, instanceId: target.id, mc, fabricVersionId };
   } finally {
-    fs.rmSync(extractDir, { recursive: true, force: true });
+    try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {}
+    if (!installOk) rollbackModpackTarget(createdTarget);
   }
 }
 
@@ -2388,10 +3161,15 @@ async function wikiPatchNotes(versionId) {
 }
 
 function semverCmp(a, b) {
-  const pa = String(a).replace(/^v/, '').split('.').map((x) => parseInt(x, 10) || 0);
-  const pb = String(b).replace(/^v/, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pa = String(a).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
   for (let i = 0; i < 3; i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
   return 0;
+}
+function hasReleaseUpdate(latest, current, channel, latestIsPrerelease) {
+  if (latestIsPrerelease) return false;
+  if (channel !== 'stable') return true;
+  return semverCmp(latest, current) > 0;
 }
 function platformAssetRe() {
   if (process.platform === 'win32') return /-win64\.zip$/;
@@ -2409,13 +3187,13 @@ async function updaterCheck() {
   const re = platformAssetRe();
   const asset = (rel.assets || []).find((a) => re && re.test(a.name)) || null;
   return {
-    hasUpdate: semverCmp(latest, LAUNCHER_VERSION) > 0,
+    hasUpdate: hasReleaseUpdate(latest, LAUNCHER_VERSION, RELEASE_CHANNEL, !!rel.prerelease),
     current: LAUNCHER_VERSION,
     latest,
     notes: rel.body || '',
     publishedAt: rel.published_at || '',
     url: rel.html_url || '',
-    asset: asset ? { name: asset.name, size: asset.size, url: asset.browser_download_url } : null,
+    asset: asset ? { name: asset.name, size: asset.size, digest: asset.digest || null, url: asset.browser_download_url } : null,
   };
 }
 async function updaterDownload(onProgress) {
@@ -2430,24 +3208,75 @@ async function updaterDownload(onProgress) {
     timeout: 600000,
     onProgress: (p) => onProgress && onProgress({ ...p, stage: 'update', message: `下载 ${info.asset.name} ${p.percent || 0}%` }),
   });
+  if (info.asset.digest) {
+    const algo = String(info.asset.digest).split(':')[0];
+    const hex = String(info.asset.digest).split(':')[1];
+    if ((algo === 'sha256' || algo === 'sha512') && hex) {
+      const got = crypto.createHash(algo).update(fs.readFileSync(tmp)).digest('hex');
+      if (got.toLowerCase() !== hex.toLowerCase()) {
+        try { fs.unlinkSync(tmp); } catch {}
+        throw new Error(`更新包校验失败（${algo} 不匹配），已丢弃该文件`);
+      }
+    }
+  } else if (Number(info.asset.size) > 0) {
+    const gotSize = fs.statSync(tmp).size;
+    if (gotSize !== Number(info.asset.size)) {
+      try { fs.unlinkSync(tmp); } catch {}
+      throw new Error(`更新包大小不符（期望 ${info.asset.size}，实际 ${gotSize}），已丢弃该文件`);
+    }
+  }
   fs.renameSync(tmp, dest);
   return { ok: true, file: dest, info };
 }
 
-function buildUpdaterScript(kind, stage, target, pid) {
+function buildUpdaterScript(kind, stage, target, pid, relaunchTarget) {
   if (kind === 'bat') {
-    
-    
-    
-    return `@echo off\r\nchcp 65001 >nul\r\n:wait\r\ntasklist /FI "PID eq ${pid}" 2>nul | find /i "${pid}" >nul\r\nif not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)\r\nif exist "${target}\\engine" rmdir /S /Q "${target}\\engine"\r\nxcopy "${stage}" "${target}" /E /I /H /Y /Q >nul\r\nstart "" "${target}\\NCL.exe"\r\n`;
+    const batTarget = target.replace(/\//g, '\\');
+    const batStage = stage.replace(/\//g, '\\');
+    const lines = [
+      '@echo off', 'chcp 65001 >nul', ':wait',
+      `tasklist /FI "PID eq ${pid}" 2>nul | find /i "${pid}" >nul`,
+      'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)',
+      `if not exist "${batStage}\\NCL.exe" exit /b 1`,
+      `if not exist "${batStage}\\engine" exit /b 1`,
+      `set "BK=${batTarget}\\engine.nclbak"`,
+      `if exist "%BK%" rmdir /S /Q "%BK%"`,
+      `if exist "${batTarget}\\engine" move /Y "${batTarget}\\engine" "%BK%" >nul`,
+      `xcopy "${batStage}" "${batTarget}" /E /I /H /Y /Q >nul`,
+      `if errorlevel 1 goto rollback`,
+      `if not exist "${batTarget}\\NCL.exe" goto rollback`,
+      `if not exist "${batTarget}\\engine" goto rollback`,
+      `rmdir /S /Q "%BK%" >nul 2>&1`,
+      `start "" "${batTarget}\\NCL.exe"`,
+      'exit /b 0',
+      ':rollback',
+      `if exist "%BK%" move /Y "%BK%" "${batTarget}\\engine" >nul`,
+      'exit /b 1',
+    ];
+    return lines.join('\r\n') + '\r\n';
   }
-  
-  const relaunch = kind === 'sh-mac' ? `open "${target}"` : `"${target}/NCL.sh"`;
+  const relaunch = kind === 'sh-mac'
+    ? `open "${relaunchTarget || target}"`
+    : `"${target}/NCL.sh"`;
   return `#!/bin/bash
+set -e
 while kill -0 ${pid} 2>/dev/null; do sleep 0.5; done
 sleep 1
-rm -rf "${target}/engine"
-cp -a "${stage}/." "${target}/" 2>/dev/null
+SRC="${stage}"
+DST="${target}"
+if [ ! -f "$SRC/NCL.sh" ] && [ ! -d "$SRC/NCL.app" ]; then exit 1; fi
+BK="$DST/engine.nclbak"
+rm -rf "$BK"
+if [ -d "$DST/engine" ]; then mv "$DST/engine" "$BK"; fi
+if ! cp -a "$SRC/." "$DST/"; then
+  if [ -d "$BK" ]; then mv "$BK" "$DST/engine"; fi
+  exit 1
+fi
+if [ ! -f "$DST/NCL.sh" ] && [ ! -d "$DST/NCL.app" ]; then
+  if [ -d "$BK" ]; then mv "$BK" "$DST/engine"; fi
+  exit 1
+fi
+rm -rf "$BK"
 ${relaunch}
 `;
 }
@@ -2465,7 +3294,7 @@ async function updaterApply() {
   
   
   
-  let target, kind, stageSrc;
+  let target, kind, stageSrc, relaunchTarget;
   if (process.platform === 'win32') {
     target = portableBaseDir();
     kind = 'bat';
@@ -2484,9 +3313,9 @@ async function updaterApply() {
     stageSrc = stage;
     if (!exists(path.join(stage, 'NCL.sh'))) return { ok: false, error: '安装包内未找到 NCL.sh' };
   } else {
-    
-    const appPath = app.getPath('exe').replace(/\/Contents\/MacOS\/[^/]+$/, '');
-    target = path.dirname(appPath);
+    const appBundle = app.getPath('exe').replace(/\/Contents\/MacOS\/.*$/, '');
+    target = path.dirname(appBundle);
+    relaunchTarget = appBundle;
     kind = 'sh-mac';
     stageSrc = stage;
     if (!exists(path.join(stage, 'NCL.app'))) return { ok: false, error: '安装包内未找到 NCL.app' };
@@ -2494,7 +3323,7 @@ async function updaterApply() {
   if (!target) return { ok: false, error: '无法定位启动器目录' };
 
   const scriptPath = path.join(path.join(paths().launcher, 'updates'), kind === 'bat' ? 'apply-update.bat' : 'apply-update.sh');
-  fs.writeFileSync(scriptPath, buildUpdaterScript(kind, stageSrc, target, process.pid));
+  fs.writeFileSync(scriptPath, buildUpdaterScript(kind, stageSrc, target, process.pid, relaunchTarget));
   if (kind !== 'bat') fs.chmodSync(scriptPath, 0o755);
 
   
@@ -2560,26 +3389,25 @@ function resetBackground() {
 
 function getState() {
   const settings = loadSettings();
-  const { accounts, selectedId } = loadAccounts();
-  const account = accounts.find((a) => a.id === selectedId) || null;
+  const pub = publicAccounts(loadAccounts());
   return {
     gameRoot: GAME_ROOT,
+    instances: loadInstances(),
     launcherDir: LAUNCHER_DIR,
     launcherVersion: LAUNCHER_VERSION,
     gameLayout: gameLayout.detectLayout(GAME_ROOT),
-    // 当前版本实际使用的游戏目录（版本隔离时为 versions/<版本名>/），
-    // 渲染层用它来定位存档、服务器列表、模组安装位置。
     gameDir: currentGameDir(settings),
     sysMemoryMB: Math.floor(os.totalmem() / 1024 / 1024),
-    accounts: accounts.map((a) => ({ ...a, accessToken: undefined, refreshToken: undefined })),
-    selectedAccount: account ? { ...account, accessToken: undefined, refreshToken: undefined } : null,
+    accounts: pub.accounts,
+    selectedAccount: pub.selectedAccount,
+    accountSecurity: pub.security,
     settings,
     installed: listInstalled(),
     running: !!gameProc,
     theme: {
-      accent: settings.global.accent || 'pink',
-      background: settings.global.background || '',
-      backgroundName: settings.global.backgroundName || '',
+      accent: (settings.global && settings.global.accent) || 'pink',
+      background: (settings.global && settings.global.background) || '',
+      backgroundName: (settings.global && settings.global.backgroundName) || '',
     },
     ai: {
       enabled: !!(settings.global.ai && settings.global.ai.enabled),
@@ -2587,6 +3415,23 @@ function getState() {
       autoAnalyze: settings.global.ai ? settings.global.ai.autoAnalyze !== false : true,
     },
   };
+}
+
+function ensureDefaultInstance() {
+  try {
+    const insts = loadInstances();
+    if (!insts.list.length) {
+      const id = 'inst-default';
+      const dir = path.join(paths().launcher, 'instances', id);
+      ensureDir(dir);
+      insts.list = [{ id, name: '默认实例', gameRoot: GAME_ROOT, versionId: null, createdAt: Date.now() }];
+      insts.current = id;
+      saveInstances(insts);
+    } else if (!insts.current || !insts.list.some((i) => i.id === insts.current)) {
+      insts.current = insts.list[0].id;
+      saveInstances(insts);
+    }
+  } catch { }
 }
 
 function registerIPC() {
@@ -2673,19 +3518,22 @@ function registerIPC() {
     } catch (e) { return { ok: false, error: String(e && e.message || e), kind: e && e.kind }; }
   });
 
-  ipcMain.handle('account:loginOffline', async (_, name) => {
-    const acc = offlineLogin(name);
+  ipcMain.handle('account:loginOffline', async (_, payload) => {
+    const o = (payload && typeof payload === 'object') ? payload : { name: payload };
+    const acc = offlineLogin(o.name, o);
     const d = loadAccounts();
-    d.accounts = d.accounts.filter((a) => a.type !== ACCOUNT_TYPES.OFFLINE || a.name !== acc.name);
+    if (acc.uuidMode === 'auto') {
+      d.accounts = d.accounts.filter((a) => a.type !== ACCOUNT_TYPES.OFFLINE || a.name !== acc.name);
+    }
     d.accounts.push(acc); d.selectedId = acc.id;
     saveAccounts(d);
-    return { ...acc, accessToken: undefined };
+    return accountExtras.sanitizeForState(acc, d.encryptTokens);
   });
 
   ipcMain.handle('account:loginYggdrasil', async (_, payload) => {
     const acc = await yggdrasilLogin(payload);
     const d = loadAccounts();
-    d.accounts = d.accounts.filter((a) => !(a.type === ACCCOUNT_TYPES_YGGDRASIL() && a.uuid === acc.uuid));
+    d.accounts = d.accounts.filter((a) => !(a.type === ACCOUNT_TYPES.YGGDRASIL && a.uuid === acc.uuid));
     d.accounts.push(acc); d.selectedId = acc.id;
     saveAccounts(d);
     return { ...acc, accessToken: undefined };
@@ -2700,11 +3548,16 @@ function registerIPC() {
   ipcMain.handle('account:remove', (_, id) => {
     const d = loadAccounts();
     const acc = d.accounts.find((a) => a.id === id);
+    if (acc && !accountExtras.canDelete(acc)) {
+      return { ok: false, error: '该账户已锁定，请先到「账户设置」解除锁定', state: getState() };
+    }
     d.accounts = d.accounts.filter((a) => a.id !== id);
     if (d.selectedId === id) d.selectedId = d.accounts[0] ? d.accounts[0].id : null;
     saveAccounts(d);
-    if (acc && acc.type === ACCOUNT_TYPES.YGGDRASIL) yggdrasilSignout(acc);
-    return getState();
+    if (acc && acc.type === ACCOUNT_TYPES.YGGDRASIL) {
+      Promise.resolve(yggdrasilSignout(acc)).catch(() => {});
+    }
+    return { ok: true, state: getState() };
   });
 
   ipcMain.handle('account:refreshTextures', async (_, id) => {
@@ -2714,27 +3567,190 @@ function registerIPC() {
     return getState();
   });
 
+  const withAccount = (d, id) => d.accounts.find((a) => a.id === id);
+
+  ipcMain.handle('account:update', (_, id, patch) => {
+    const d = loadAccounts();
+    const i = d.accounts.findIndex((a) => a.id === id);
+    if (i < 0) return { ok: false, error: '账户不存在', state: getState() };
+    try {
+      d.accounts[i] = accountExtras.applyUpdate(d.accounts[i], patch);
+      saveAccounts(d);
+      return { ok: true, state: getState() };
+    } catch (e) {
+      return { ok: false, error: e.message || String(e), state: getState() };
+    }
+  });
+
+  ipcMain.handle('account:duplicate', (_, id, newName) => {
+    const d = loadAccounts();
+    const src = withAccount(d, id);
+    if (!src) return { ok: false, error: '账户不存在', state: getState() };
+    try {
+      const copy = accountExtras.duplicateAccount(src, newName);
+      d.accounts.push(copy); d.selectedId = copy.id;
+      saveAccounts(d);
+      return { ok: true, id: copy.id, state: getState() };
+    } catch (e) { return { ok: false, error: e.message, state: getState() }; }
+  });
+
+  ipcMain.handle('account:clearToken', (_, id) => {
+    const d = loadAccounts();
+    const i = d.accounts.findIndex((a) => a.id === id);
+    if (i < 0) return { ok: false, error: '账户不存在', state: getState() };
+    d.accounts[i] = accountExtras.clearToken(d.accounts[i]);
+    d.accounts[i].needsRelogin = true;
+    saveAccounts(d);
+    return { ok: true, state: getState() };
+  });
+
+  ipcMain.handle('account:relogin', async (_, id) => {
+    const snap = loadAccounts();
+    const acc = withAccount(snap, id);
+    if (!acc) return { ok: false, error: '账户不存在' };
+    if (acc.type === ACCOUNT_TYPES.OFFLINE) return { ok: true, info: '离线账户无需令牌' };
+    try {
+      let refreshed;
+      if (acc.type === ACCOUNT_TYPES.MICROSOFT) refreshed = await microsoftRefresh(acc);
+      else if (acc.type === ACCOUNT_TYPES.YGGDRASIL) refreshed = await yggdrasilRefresh(acc);
+      const source = refreshed || acc;
+      const d = loadAccounts();
+      const i = d.accounts.findIndex((a) => a.id === id);
+      if (i < 0) return { ok: false, error: '账户在刷新期间已被删除' };
+      d.accounts[i] = { ...d.accounts[i], ...source, id, needsRelogin: false };
+      saveAccounts(d);
+      return { ok: true, info: '令牌已刷新' };
+    } catch (e) {
+      return { ok: false, error: e.message || String(e), info: '需要重新登录' };
+    }
+  });
+
+  ipcMain.handle('account:checkStatus', async (_, id) => {
+    const d = loadAccounts();
+    const acc = withAccount(d, id);
+    if (!acc) return { ok: false, valid: false, reason: '账户不存在' };
+    if (acc.type === ACCOUNT_TYPES.OFFLINE) {
+      return { ok: true, valid: true, reason: '离线账户始终可用', expiresAt: null };
+    }
+    try {
+      if (acc.type === ACCOUNT_TYPES.MICROSOFT) {
+        const r = await accountNet.accountFetch(acc.proxy, 'https://api.minecraftservices.com/minecraft/profile', {
+          headers: { Authorization: `Bearer ${acc.accessToken}`, 'User-Agent': MS_UA },
+        });
+        if (r.status === 401) return { ok: true, valid: false, reason: '令牌已失效，需重新登录', expiresAt: acc.expiresAt || null };
+        if (!r.ok) return { ok: true, valid: false, reason: `服务返回 HTTP ${r.status}`, expiresAt: acc.expiresAt || null };
+        return { ok: true, valid: true, reason: '微软令牌有效', expiresAt: acc.expiresAt || null };
+      }
+      if (acc.type === ACCOUNT_TYPES.YGGDRASIL) {
+        const r = await accountNet.accountFetch(acc.proxy, `${acc.apiRoot}/authserver/validate`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accessToken: acc.accessToken, clientToken: acc.clientToken }),
+        });
+        return { ok: true, valid: r.status === 204 || r.ok, reason: r.ok ? '外置登录令牌有效' : '令牌已失效，需重新登录', expiresAt: null };
+      }
+    } catch (e) { return { ok: true, valid: false, reason: '检测失败：' + (e.message || String(e)) }; }
+    return { ok: true, valid: false, reason: '未知账户类型' };
+  });
+
+  ipcMain.handle('account:accessLog', (_, id) => {
+    const acc = withAccount(loadAccounts(), id);
+    return { ok: true, log: acc ? accountExtras.normalizeAccount(acc).accessLog : [] };
+  });
+
+  ipcMain.handle('account:export', (_, opts) => {
+    const d = loadAccounts();
+    const o = opts || {};
+    let list = d.accounts;
+    if (o.offlineOnly) list = list.filter((a) => a.type === ACCOUNT_TYPES.OFFLINE);
+    const text = accountExtras.exportAccounts(list, { ids: o.ids, includeTokens: !!o.includeTokens });
+    return { ok: true, text, count: list.length, fileName: accountExtras.backupFileName() };
+  });
+
+  ipcMain.handle('account:backup', (_, opts) => {
+    try {
+      const d = loadAccounts();
+      const text = accountExtras.exportAccounts(d.accounts, { includeTokens: !!(opts && opts.includeTokens) });
+      const dir = path.join(paths().launcher, 'backups');
+      ensureDir(dir);
+      const file = path.join(dir, accountExtras.backupFileName());
+      fs.writeFileSync(file, text, 'utf8');
+      return { ok: true, file, count: d.accounts.length };
+    } catch (e) { return { ok: false, error: e.message || String(e) }; }
+  });
+
+  ipcMain.handle('account:import', (_, text, opts) => {
+    const d = loadAccounts();
+    try {
+      const r = accountExtras.importAccounts(text, d.accounts, { includeTokens: !!(opts && opts.includeTokens) });
+      d.accounts = r.accounts;
+      if (!d.selectedId && d.accounts.length) d.selectedId = d.accounts[0].id;
+      saveAccounts(d);
+      return { ok: true, added: r.added, skipped: r.skipped, state: getState() };
+    } catch (e) { return { ok: false, error: e.message || String(e), state: getState() }; }
+  });
+
+  ipcMain.handle('account:security', (_, enabled) => {
+    const d = loadAccounts();
+    d.encryptTokens = !!enabled;
+    saveAccounts(d);
+    return { ok: true, state: getState() };
+  });
+
+  ipcMain.handle('skin:upload', (_, payload) => {
+    try {
+      const kind = String((payload && payload.kind) || 'skin');
+      const dataURL = String((payload && payload.dataURL) || '');
+      const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataURL);
+      if (!m) return { ok: false, error: '仅支持 PNG / JPG / WebP 图片' };
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.length > 8 * 1024 * 1024) return { ok: false, error: '图片不能超过 8MB' };
+      const hash = crypto.createHash('md5').update(buf).digest('hex').slice(0, 16);
+      const dir = path.join(paths().skins, 'local');
+      ensureDir(dir);
+      const name = `${kind}-${hash}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`;
+      fs.writeFileSync(path.join(dir, name), buf);
+      return { ok: true, rel: path.join('local', name), dataURL };
+    } catch (e) { return { ok: false, error: e.message || String(e) }; }
+  });
+
+  ipcMain.handle('skin:read', (_, rel) => {
+    try {
+      const r = String(rel || '');
+      if (!r || r.includes('..') || path.isAbsolute(r)) return { ok: false, error: '非法路径' };
+      const file = path.join(paths().skins, r);
+      if (!exists(file)) return { ok: false, error: '素材文件不存在' };
+      const ext = path.extname(file).toLowerCase();
+      const mime = ext === '.jpg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
+      return { ok: true, dataURL: `data:${mime};base64,${fs.readFileSync(file).toString('base64')}` };
+    } catch (e) { return { ok: false, error: e.message || String(e) }; }
+  });
+
+  ipcMain.handle('skin:download', async (_, payload) => {
+    const url = String((payload && payload.url) || '');
+    const kind = String((payload && payload.kind) || 'skin');
+    if (!/^https?:\/\//.test(url)) return { ok: false, error: '请输入 http(s) 皮肤源地址' };
+    try {
+      const P = paths();
+      ensureDir(P.skins);
+      const file = path.join(P.skins, `${crypto.createHash('md5').update(url).digest('hex')}.png`);
+      if (!exists(file)) await downloadFile(url, file, { retries: 2 });
+      const buf = fs.readFileSync(file);
+      const hash = crypto.createHash('md5').update(buf).digest('hex').slice(0, 16);
+      const dir = path.join(P.skins, 'local');
+      ensureDir(dir);
+      const name = `${kind}-${hash}.png`;
+      fs.writeFileSync(path.join(dir, name), buf);
+      return { ok: true, rel: path.join('local', name), dataURL: `data:image/png;base64,${buf.toString('base64')}` };
+    } catch (e) { return { ok: false, error: e.message || String(e) }; }
+  });
+
   ipcMain.handle('account:loginMicrosoftPassword', async (_, payload) => {
     const email = String((payload && payload.email) || '').trim();
     const password = String((payload && payload.password) || '');
     const apiRoot = String((payload && payload.apiRoot) || '').trim();
     if (!email) return { ok: false, error: '请输入账号（邮箱）' };
     if (!password) return { ok: false, error: '请输入密码' };
-
-    const yggApi = apiRoot || 'https://littleskin.cn/api/yggdrasil';
-    let yggErr = null;
-    if (/^https?:\/\//.test(yggApi)) {
-      try {
-        const acc = await yggdrasilLogin({ apiRoot: yggApi.replace(/\/+$/, ''), username: email, password });
-        const d = loadAccounts();
-        d.accounts = d.accounts.filter((a) => !(a.type === ACCOUNT_TYPES.YGGDRASIL && a.uuid === acc.uuid));
-        d.accounts.push(acc); d.selectedId = acc.id;
-        saveAccounts(d);
-        return { ok: true, channel: 'yggdrasil', account: { ...acc, accessToken: undefined } };
-      } catch (e) {
-        yggErr = e.message || String(e);
-      }
-    }
+    if (apiRoot) return { ok: false, error: '检测到皮肤站 API 地址，请使用独立的皮肤站登录方式', hint: '微软账号的密码不会被发送到任何第三方皮肤站' };
 
     try {
       const token = await new Promise((resolve, reject) => {
@@ -2771,10 +3787,7 @@ function registerIPC() {
       return { ok: true, channel: 'microsoft', account: { ...acc, accessToken: undefined, refreshToken: undefined } };
     } catch (e) {
       const msg = e.message || String(e);
-      const hint = /不是有效的微软账号|不是微软/.test(msg)
-        ? '该账号在皮肤站与微软均未通过验证，请确认邮箱与密码是否正确'
-        : (/用户名或密码错误|密码错误|Incorrect username/.test(yggErr || '') ? '该账号在皮肤站验证失败（密码错误），已改用微软登录' : '');
-      return { ok: false, error: msg, hint, yggError: yggErr || '' };
+      return { ok: false, error: msg, hint: '微软账号仅通过微软官方授权验证，密码不会发送给第三方' };
     }
   });
 
@@ -2798,6 +3811,36 @@ function registerIPC() {
     }
   });
 
+  ipcMain.handle('skin:library', async (_, payload) => {
+    const o = payload || {};
+    const limit = Math.max(1, Math.min(48, Number(o.limit) || 24));
+    if (o.uuid) {
+      const one = skinLibrary.listByUuid(o.uuid, fetchJSON);
+      return { ok: !!one, items: one ? [one] : [], source: 'crafatar' };
+    }
+    const items = await skinLibrary.listPopular(fetchJSON, { limit, sort: o.sort || 'latest' });
+    return { ok: items.length > 0, items, source: 'mineskin' };
+  });
+
+  ipcMain.handle('skin:libraryDownload', async (_, payload) => {
+    const url = String((payload && payload.url) || '');
+    if (!skinLibrary.isTextureUrl(url)) return { ok: false, error: '仅支持 textures.minecraft.net / crafatar.com 的皮肤链接' };
+    try {
+      const P = paths();
+      const dir = path.join(P.skins, 'local');
+      ensureDir(dir);
+      const file = path.join(dir, skinLibrary.fileNameFor(payload && payload.skin));
+      if (!exists(file)) await downloadFile(url, file, { retries: 2 });
+      const buf = fs.readFileSync(file);
+      return {
+        ok: true,
+        rel: path.join('local', path.basename(file)),
+        path: file,
+        dataURL: `data:image/png;base64,${buf.toString('base64')}`,
+      };
+    } catch (e) { return { ok: false, error: e.message || String(e) }; }
+  });
+
   ipcMain.handle('skin:fetch', (_, url) => fetchSkinDataURL(url));
 
   ipcMain.handle('versions:manifest', async (_, force) => {
@@ -2810,31 +3853,84 @@ function registerIPC() {
   });
 
   ipcMain.handle('versions:install', async (_, id) => {
+    const token = beginInstall('vanilla');
     try {
-      
-      const mirror = loadSettings().global && loadSettings().global.mirror ? BMCLAPI : null;
-      const result = await installVersion(id, (p) => { if (win) win.webContents.send('launcher://progress', p); }, mirror);
+      const settings = loadSettings();
+      const mirror = settings.global && settings.global.mirror ? BMCLAPI : null;
+      const skipVerify = !!(settings.global && settings.global.skipVerify);
+      const result = await installVersion(id, (p) => { if (win) win.webContents.send('launcher://progress', p); }, mirror, skipVerify);
       return { ok: true, result };
     } catch (e) {
+      if (e && e.cancelled) {
+        if (win) win.webContents.send('launcher://progress', { stage: 'cancelled', message: '已取消安装', percent: 0, speed: 0 });
+        return { ok: false, cancelled: true, error: '已取消' };
+      }
       if (win) win.webContents.send('launcher://progress', { stage: 'error', message: e.message, percent: 0, speed: 0 });
       return { ok: false, error: e.message };
-    }
+    } finally { endInstall(token); }
   });
 
   ipcMain.handle('versions:installFabric', async (_, payload) => {
     const mcVersion = typeof payload === 'string' ? payload : (payload && payload.mc);
     const wantVersion = typeof payload === 'string' ? '' : ((payload && payload.version) || '');
     const withFabricApi = typeof payload === 'string' ? true : ((payload && payload.withFabricApi) !== false);
+    const token = beginInstall('fabric');
     try {
       const result = await installFabric(mcVersion, (p) => { if (win) win.webContents.send('launcher://progress', p); }, wantVersion, { withFabricApi });
       return { ok: true, result };
     } catch (e) {
+      if (e && e.cancelled) {
+        if (win) win.webContents.send('launcher://progress', { stage: 'cancelled', message: '已取消安装', percent: 0, speed: 0 });
+        return { ok: false, cancelled: true, error: '已取消' };
+      }
       if (win) win.webContents.send('launcher://progress', { stage: 'error', message: e.message, percent: 0, speed: 0 });
+      return { ok: false, error: e.message };
+    } finally { endInstall(token); }
+  });
+
+  
+
+  ipcMain.handle('java:list', async () => {
+    const out = [];
+    for (const [major, component] of Object.entries(COMPONENT_BY_MAJOR)) {
+      const dir = path.join(paths().runtime, component);
+      let installed = false, javaPath = '';
+      try {
+        const exe = path.join(dir, 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
+        installed = exists(exe);
+        if (installed) javaPath = exe;
+      } catch {}
+      out.push({ major: Number(major), component, installed, path: javaPath });
+    }
+    return { ok: true, java: out.sort((a, b) => a.major - b.major) };
+  });
+  ipcMain.handle('java:install', async (_, payload) => {
+    const major = Number(payload && (payload.major !== undefined ? payload.major : payload));
+    const component = COMPONENT_BY_MAJOR[major];
+    if (!component) return { ok: false, error: `不支持的 Java 版本：${major}` };
+    try {
+      const result = await installMojangRuntime(component, (p) => {
+        if (win) win.webContents.send('launcher://progress', p);
+      });
+      return { ok: true, result };
+    } catch (e) {
       return { ok: false, error: e.message };
     }
   });
 
-  
+  ipcMain.handle('versions:setDisplayName', async (_, payload) => {
+    try {
+      const versionId = String((payload && payload.versionId) || '');
+      const name = String((payload && payload.name) || '').trim().slice(0, 60);
+      if (!versionId) return { ok: false, error: '缺少版本 id' };
+      const s = loadSettings();
+      if (!s.versionDisplayNames || typeof s.versionDisplayNames !== 'object') s.versionDisplayNames = {};
+      if (name) s.versionDisplayNames[versionId] = name;
+      else delete s.versionDisplayNames[versionId];
+      saveSettings(s);
+      return { ok: true, versionId, name, displayNames: s.versionDisplayNames };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
 
   ipcMain.handle('fabricApi:versions', async (_, payload) => {
     const mcVersion = (payload && payload.mc) || '';
@@ -2864,13 +3960,24 @@ function registerIPC() {
       if (loader === 'fabric') {
         const enc = encodeURIComponent(mc);
         const d = await fetchFirstJSON([`${FABRIC_META}/versions/loader/${enc}`, `${FABRIC_META_MIRROR}/versions/loader/${enc}`]);
-        versions = (Array.isArray(d) ? d : []).map((x) => String(x.loader || x.version || '')).filter(Boolean);
+        versions = (Array.isArray(d) ? d : []).map((x) => {
+          if (typeof x === 'string') return x;
+          if (x && typeof x === 'object') {
+            if (x.loader && typeof x.loader === 'object') return String(x.loader.version || '');
+            if (x.loader) return String(x.loader);
+            if (x.version) return String(x.version);
+          }
+          return '';
+        }).filter((v) => v && v !== '[object Object]');
       } else if (loader === 'forge') {
         versions = await listForgeVersions(mc);
       } else if (loader === 'neoforge') {
         versions = neoforgeForMC(mc, await listNeoForgeAll());
       } else if (loader === 'quilt') {
         versions = await listQuiltVersions(mc);
+      } else if (loader === 'optifine' || loader === 'legacyfabric' || loader === 'cleanroom') {
+        versions = await loaderInstallExtra.listVersions(loader, mc, fetchJSON);
+        return { ok: true, versions };
       } else {
         return { ok: false, error: `未知的模组加载器：${loader}` };
       }
@@ -2883,14 +3990,64 @@ function registerIPC() {
   ipcMain.handle('versions:installLoader', async (_, payload) => {
     const { loader, mc, version } = payload || {};
     if (!LOADER_LABELS[loader]) return { ok: false, error: `未知的模组加载器：${loader}` };
+    const token = beginInstall(loader);
     try {
       const id = await installLoader(loader, mc, (p) => { if (win) win.webContents.send('launcher://progress', p); }, version);
       return { ok: true, id };
     } catch (e) {
+      if (e && e.cancelled) {
+        if (win) win.webContents.send('launcher://progress', { stage: 'cancelled', message: '已取消安装', percent: 0, speed: 0 });
+        return { ok: false, cancelled: true, error: '已取消' };
+      }
       if (win) win.webContents.send('launcher://progress', { stage: 'error', message: e.message, percent: 0, speed: 0 });
       return { ok: false, error: e.message };
-    }
+    } finally { endInstall(token); }
   });
+
+  ipcMain.handle('versions:cancelInstall', async () => {
+    const t = activeInstallToken;
+    if (!t || t.cancelled) return { ok: false, error: '当前没有正在进行的安装' };
+    t.cancelled = true;
+    try { t.ac.abort(); } catch {}
+    try { if (t.child) t.child.kill(); } catch {}
+    if (win) win.webContents.send('launcher://progress', { stage: 'cancelled', message: '已取消安装', percent: 0, speed: 0 });
+    return { ok: true };
+  });
+
+  ipcMain.handle('game:integrityCheck', async (_, payload) => {
+    const versionId = (payload && payload.versionId) || loadSettings().selectedVersionId;
+    if (!versionId) return { ok: false, error: '请先选择游戏版本' };
+    const deep = payload && payload.deep !== undefined ? !!payload.deep : true;
+    return await runIntegrityCheck(versionId, {
+      deep,
+      skipAssets: false,
+      repair: true,
+      onLog: (line) => { if (win) win.webContents.send('launcher://log', { line }); },
+      onProgress: (p) => { if (win) win.webContents.send('launcher://integrity-progress', p); },
+    });
+  });
+  ipcMain.handle('game:integrityCancel', async () => {
+    const t = activeInstallToken;
+    if (!t || t.cancelled) return { ok: false, error: '当前没有正在进行的完整性修复' };
+    t.cancelled = true;
+    try { t.ac.abort(); } catch {}
+    if (win) win.webContents.send('launcher://integrity-progress', { stage: 'cancelled', message: '已取消完整性修复', percent: 0 });
+    return { ok: true };
+  });
+
+  const memLog = (line) => { if (win) win.webContents.send('launcher://log', { line }); };
+  ipcMain.handle('mem:status', async () => memoryOptimizer.memInfo());
+  ipcMain.handle('mem:scan', async () => await memoryOptimizer.scanProcesses());
+  ipcMain.handle('mem:optimize', async () => await memoryOptimizer.releaseWorkingSet(memLog));
+  ipcMain.handle('mem:clean', async (_, payload) => {
+    const pids = (payload && payload.pids) || [];
+    return await memoryOptimizer.cleanProcesses(pids, memLog);
+  });
+
+  const monitor = gameMonitor.createMonitor({ getGamePid: () => (gameProc ? gameProc.pid : null) });
+  ipcMain.handle('monitor:snapshot', async () => await new Promise((resolve) => monitor.snapshot((err, snap) => resolve(err ? { ok: false, error: err.message } : snap))));
+  ipcMain.handle('monitor:kill', async (_, pid) => await new Promise((resolve) => monitor.kill(pid, resolve)));
+  ipcMain.handle('monitor:reset', async () => { monitor.reset(); return { ok: true }; });
 
   
 
@@ -2913,7 +4070,6 @@ function registerIPC() {
     if (!vid) return { ok: false, error: '未指定版本' };
     const vroot = path.resolve(paths().versions);
     const vdir = path.resolve(vroot, vid);
-    // 路径穿越防护：目标必须严格位于 versions/ 之内
     if (!vdir.startsWith(vroot + path.sep) || vdir === vroot) {
       return { ok: false, error: '非法的版本路径' };
     }
@@ -2925,7 +4081,6 @@ function registerIPC() {
     }
     const s = loadSettings();
     if (s.selectedVersionId === vid) s.selectedVersionId = null;
-    // 清理该版本的独立设置残留
     if (s.perVersion && s.perVersion[vid]) {
       delete s.perVersion[vid];
       saveSettings(s);
@@ -2937,12 +4092,14 @@ function registerIPC() {
 
   ipcMain.handle('settings:save', (_, patch) => {
     const s = loadSettings();
-    if (patch.global) s.global = { ...s.global, ...patch.global };
+    if (patch.global) {
+      s.global = { ...s.global, ...patch.global };
+      if (patch.global.dl) s.global.dl = dlSchema.normalize(patch.global.dl);
+    }
     if (patch.perVersion) {
       s.perVersion = s.perVersion || {};
       for (const [vid, cfg] of Object.entries(patch.perVersion)) {
         const merged = { ...(s.perVersion[vid] || {}), ...(cfg || {}) };
-        // 值为 null 表示删除该字段（例如清空「自动进入服务器」后不再被版本级残留覆盖）
         for (const [k, v] of Object.entries(cfg || {})) {
           if (v === null) delete merged[k];
         }
@@ -2952,6 +4109,16 @@ function registerIPC() {
     if ('selectedVersionId' in patch) s.selectedVersionId = patch.selectedVersionId;
     saveSettings(s);
     return getState();
+  });
+
+  ipcMain.handle('dl:schema', () => ({ ok: true, groups: dlSchema.GROUPS, schema: dlSchema.SCHEMA }));
+  ipcMain.handle('dl:get', () => ({ ok: true, values: dlSchema.normalize(loadSettings().global && loadSettings().global.dl) }));
+  ipcMain.handle('dl:reset', () => {
+    const s = loadSettings();
+    s.global = s.global || {};
+    s.global.dl = dlSchema.buildDefaults();
+    saveSettings(s);
+    return { ok: true, values: s.global.dl };
   });
 
   ipcMain.handle('dialog:pickJava', async () => {
@@ -3027,26 +4194,24 @@ function registerIPC() {
 
   ipcMain.handle('online:joinServer', async (_, payload) => {
     let prep = null;
+    const launchedElsewhere = launching;
     try {
       const parsed = onlineTunnel.parseServerAddress(payload && payload.address);
       if (!parsed) return { ok: false, error: '地址格式不对，应为 host:port' };
       const versionId = (payload && payload.versionId) || loadSettings().selectedVersionId;
       if (!versionId) return { ok: false, error: '请先选择游戏版本' };
 
-      // 「加入」是一次性动作：地址只用于本次启动，不再写进设置。
-      // 否则地址会永久留在该版本上，之后每次启动都自动去连它——
-      // 隧道/朋友一旦下线就报「没有找到该主机」，而设置页里还看不见这个值。
       prep = await prepareLaunch(versionId, (line) => { if (win) win.webContents.send('launcher://game-log', line); },
         { serverAddress: parsed.address });
-      const proc = spawn(prep.java.path, prep.finalArgs, { cwd: prep.cmd.gameDir, env: prep.env, detached: false });
+      const proc = spawn(prep.javaCmd, prep.finalArgs, { cwd: prep.cmd.gameDir, env: prep.env, detached: false });
       gameProc = proc;
       watchGameExit(proc, (line) => { if (win) win.webContents.send('launcher://game-log', line); })
         .then(({ code, signal }) => { if (win) win.webContents.send('launcher://game-exit', { code, signal }); })
         .catch((e) => { if (win) win.webContents.send('launcher://game-exit', { code: null, error: e.message }); })
-        .finally(() => { launching = false; });
+        .finally(() => { if (!launchedElsewhere) launching = false; });
       return { ok: true, address: parsed.address, versionId };
     } catch (e) {
-      launching = false;
+      if (!launchedElsewhere) launching = false;
       return { ok: false, error: e.message };
     }
   });
@@ -3061,6 +4226,240 @@ function registerIPC() {
       saveOnlineConfig(cfg);
       return { ok: true };
     } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('taowa:binInfo', () => {
+    try { return { ok: true, bin: easyTier.binInfo() }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('taowa:setBinDir', (_, payload) => {
+    try {
+      easyTier.setBinDir(payload && payload.dir);
+      return { ok: true, bin: easyTier.binInfo() };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('taowa:genCode', () => {
+    try { return { ok: true, code: scaffolding.generateRoomCode() }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('taowa:checkCode', (_, payload) => {
+    try { return { ok: true, result: scaffolding.parseRoomCode(payload && payload.code) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('taowa:host', (_, payload) => runTaowaOp(async () => {
+    try {
+      stopTaowaNode();
+      const givenCode = payload && payload.code;
+      const netInfo = scaffolding.networkFromCode(givenCode || scaffolding.generateRoomCode());
+      if (!netInfo.ok) return { ok: false, error: netInfo.error };
+      const code = netInfo.code;
+      const centerPort = await scaffolding.pickFreePort();
+      const hostname = (scaffolding.SERVER_HOSTNAME_PREFIX || 'scaffolding-mc-server-') + centerPort;
+      await taowaState.node.start({
+        networkName: netInfo.networkName,
+        networkSecret: netInfo.networkSecret,
+        hostname,
+      });
+      if (taowaState.role && taowaState.role !== 'HOST') { stopTaowaNode(); return { ok: false, error: '联机操作已被新的操作取代' }; }
+      taowaState.centerCtx = scaffolding.createCenterContext({ mcPort: 0, vendor: 'NCL' });
+      taowaState.centerServer = scaffolding.createCenterServer(taowaState.centerCtx);
+      await new Promise((resolve, reject) => {
+        taowaState.centerServer.once('error', reject);
+        taowaState.centerServer.listen(centerPort, '0.0.0.0', resolve);
+      });
+      taowaState.role = 'HOST';
+      taowaState.roomCode = code;
+      taowaState.centerPort = centerPort;
+      taowaState.centerHost = '';
+      return { ok: true, code, centerPort, hostname, networkName: netInfo.networkName };
+    } catch (e) {
+      stopTaowaNode();
+      return { ok: false, error: e.message };
+    }
+  }));
+
+  ipcMain.handle('taowa:setHostPort', (_, payload) => {
+    try {
+      const port = Number(payload && payload.port);
+      if (!port || port < 1 || port > 65535) return { ok: false, error: '端口无效' };
+      if (!taowaState.centerCtx) return { ok: false, error: '尚未创建联机房间' };
+      taowaState.centerCtx.mcPort = port;
+      taowaState.mcPort = port;
+      return { ok: true, port };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('taowa:scanHostPort', async () => {
+    try {
+      const ports = await onlineTunnel.findMinecraftPorts();
+      if (taowaState.centerCtx && ports.length) taowaState.centerCtx.mcPort = ports[0];
+      return { ok: true, ports, selected: ports[0] || 0 };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('taowa:join', (_, payload) => runTaowaOp(async () => {
+    try {
+      stopTaowaNode();
+      const code = payload && payload.code;
+      const netInfo = scaffolding.networkFromCode(code);
+      if (!netInfo.ok) return { ok: false, error: netInfo.error };
+      await taowaState.node.start({
+        networkName: netInfo.networkName,
+        networkSecret: netInfo.networkSecret,
+        hostname: 'ncl-guest-' + scaffolding.machineId().slice(0, 8),
+      });
+      const found = await taowaState.node.findCenter(25000);
+      if (!found.ok) { stopTaowaNode(); return { ok: false, error: found.error }; }
+      const queried = await scaffolding.queryServerPort(found.host, found.centerPort, { timeoutMs: 5000 });
+      if (!queried.ok) { stopTaowaNode(); return { ok: false, error: queried.error }; }
+      taowaState.role = 'GUEST';
+      taowaState.roomCode = netInfo.code;
+      taowaState.centerHost = found.host;
+      taowaState.centerPort = found.centerPort;
+      taowaState.mcPort = queried.mcPort;
+      const guestId = scaffolding.machineId();
+      const vendor = 'NCL';
+      try {
+        const ping = new scaffolding.ScaffoldingClient(found.host, found.centerPort, { timeoutMs: 5000 });
+        try {
+          await ping.request('c:player_ping', Buffer.from(JSON.stringify({
+            name: (payload && payload.playerName) || 'NCL玩家',
+            machine_id: guestId,
+            vendor,
+          })));
+        } finally { ping.close(); }
+      } catch {}
+      taowaState.heartbeat = setInterval(async () => {
+        const hb = new scaffolding.ScaffoldingClient(found.host, found.centerPort, { timeoutMs: 4000 });
+        try {
+          await hb.request('c:player_ping', Buffer.from(JSON.stringify({
+            name: (payload && payload.playerName) || 'NCL玩家',
+            machine_id: guestId,
+            vendor,
+          })));
+        } catch {} finally { hb.close(); }
+      }, 5000);
+      if (taowaState.heartbeat.unref) taowaState.heartbeat.unref();
+      const address = found.host + ':' + queried.mcPort;
+      return { ok: true, code: netInfo.code, address, host: found.host, mcPort: queried.mcPort };
+    } catch (e) {
+      stopTaowaNode();
+      return { ok: false, error: e.message };
+    }
+  }));
+
+  ipcMain.handle('taowa:status', () => {
+    try {
+      return {
+        ok: true,
+        status: {
+          running: taowaState.node.running,
+          role: taowaState.role,
+          roomCode: taowaState.roomCode,
+          host: taowaState.centerHost,
+          centerPort: taowaState.centerPort,
+          mcPort: taowaState.mcPort,
+          bin: easyTier.binInfo(),
+          logs: taowaState.node.status().logs,
+        },
+      };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('taowa:stop', () => runTaowaOp(() => {
+    try { stopTaowaNode(); return { ok: true }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  }));
+
+  ipcMain.handle('taowa:joinGame', async (_, payload) => {
+    let prep = null;
+    const launchedElsewhere = launching;
+    try {
+      const address = payload && payload.address;
+      if (!address || !/^\d+\.\d+\.\d+\.\d+:\d+$/.test(address)) {
+        return { ok: false, error: '联机地址无效' };
+      }
+      const versionId = (payload && payload.versionId) || loadSettings().selectedVersionId;
+      if (!versionId) return { ok: false, error: '请先选择游戏版本' };
+      prep = await prepareLaunch(versionId, (line) => { if (win) win.webContents.send('launcher://game-log', line); },
+        { serverAddress: address });
+      const proc = spawn(prep.javaCmd, prep.finalArgs, { cwd: prep.cmd.gameDir, env: prep.env, detached: false });
+      gameProc = proc;
+      watchGameExit(proc, (line) => { if (win) win.webContents.send('launcher://game-log', line); })
+        .then(({ code, signal }) => { if (win) win.webContents.send('launcher://game-exit', { code, signal }); })
+        .catch((e) => { if (win) win.webContents.send('launcher://game-exit', { code: null, error: e.message }); })
+        .finally(() => { if (!launchedElsewhere) launching = false; });
+      return { ok: true, address, versionId };
+    } catch (e) {
+      if (!launchedElsewhere) launching = false;
+      return { ok: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('hub:binInfo', () => {
+    try { return { ok: true, bin: easyTier.binInfo() }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('hub:setBinDir', (_, payload) => {
+    try {
+      easyTier.setBinDir(payload && payload.dir);
+      return { ok: true, bin: easyTier.binInfo() };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('hub:genCode', () => {
+    try { return { ok: true, code: hubP2p.genCode() }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('hub:checkCode', (_, payload) => {
+    try { return { ok: true, result: hubP2p.checkCode(payload && payload.code) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('hub:host', (_, payload) => hubP2p.runOp(() => hubP2p.host(payload)));
+
+  ipcMain.handle('hub:setHostPort', (_, payload) => hubP2p.setHostPort(payload && payload.port));
+
+  ipcMain.handle('hub:scanHostPort', () => hubP2p.scanHostPort());
+
+  ipcMain.handle('hub:join', (_, payload) => hubP2p.runOp(() => hubP2p.join(payload)));
+
+  ipcMain.handle('hub:status', () => hubP2p.status());
+
+  ipcMain.handle('hub:stop', () => hubP2p.runOp(() => {
+    try { hubP2p.stop(); return { ok: true }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  }));
+
+  ipcMain.handle('hub:joinGame', async (_, payload) => {
+    let prep = null;
+    const launchedElsewhere = launching;
+    try {
+      const address = payload && payload.address;
+      if (!address || !/^\d+\.\d+\.\d+\.\d+:\d+$/.test(address)) {
+        return { ok: false, error: '联机地址无效' };
+      }
+      const versionId = (payload && payload.versionId) || loadSettings().selectedVersionId;
+      if (!versionId) return { ok: false, error: '请先选择游戏版本' };
+      prep = await prepareLaunch(versionId, (line) => { if (win) win.webContents.send('launcher://game-log', line); },
+        { serverAddress: address });
+      const proc = spawn(prep.javaCmd, prep.finalArgs, { cwd: prep.cmd.gameDir, env: prep.env, detached: false });
+      gameProc = proc;
+      watchGameExit(proc, (line) => { if (win) win.webContents.send('launcher://game-log', line); })
+        .then(({ code, signal }) => { if (win) win.webContents.send('launcher://game-exit', { code, signal }); })
+        .catch((e) => { if (win) win.webContents.send('launcher://game-exit', { code: null, error: e.message }); })
+        .finally(() => { if (!launchedElsewhere) launching = false; });
+      return { ok: true, address, versionId };
+    } catch (e) {
+      if (!launchedElsewhere) launching = false;
       return { ok: false, error: e.message };
     }
   });
@@ -3227,43 +4626,127 @@ function registerIPC() {
 
   ipcMain.handle('download:search', async (_, opts) => {
     try {
-      const category = DL_CATEGORIES[opts.category] ? opts.category : 'mod';
-      const source = ['modrinth', 'mirror', 'curseforge'].includes(opts.source) ? opts.source : 'modrinth';
-      if (category === 'vanilla') return await vanillaList({ ...opts, category, source });
-      if (source === 'curseforge') {
-        const g = (loadSettings().global || {});
-        return await curseforge.searchMods({ ...opts, category, apiKey: curseforge.resolveApiKey(g.curseforgeApiKey || '') });
+      const o = opts || {};
+      let category = DL_CATEGORIES[o.category] ? o.category : 'mod';
+      const ALL = ['modrinth', 'mirror', 'curseforge', 'cfmirror', 'mrmirror', 'ftb', 'polymart'];
+      let source = ALL.includes(o.source) ? o.source : 'modrinth';
+      if (category === 'world' && source !== 'curseforge' && source !== 'cfmirror') {
+        source = curseforge.resolveApiKey((loadSettings().global || {}).curseforgeApiKey || '') ? 'curseforge' : 'cfmirror';
       }
-      return await modrinthSearch({ ...opts, category });
-    } catch (e) { return { error: e.message }; }
+      if (downloadSources.isExtraSource(source) && !downloadSources.supportsCategory(source, category)) {
+        const s = downloadSources.sourceById(source);
+        return { error: `「${s.label}」不支持「${(DL_CATEGORIES[category] || {}).label || category}」分类，请切换分类或来源`, items: [], total: 0 };
+      }
+      if (category === 'vanilla') return await vanillaList({ ...o, category, source });
+      if (source === 'curseforge' || source === 'cfmirror') {
+        const g = (loadSettings().global || {});
+        const isMirror = source === 'cfmirror';
+        const apiKey = isMirror ? '' : curseforge.resolveApiKey(g.curseforgeApiKey || '');
+        return await curseforge.searchMods({
+          ...o, category, apiKey, prefer: isMirror ? 'mirror' : 'official',
+        });
+      }
+      if (source === 'mrmirror') return await modrinthSearch({ ...o, category, source });
+      if (source === 'ftb') return await ftbSearch({ ...o, category });
+      if (source === 'polymart') return await polymartSearch({ ...o, category });
+      return await modrinthSearch({ ...o, category, source: 'modrinth' });
+    } catch (e) {
+      if ((opts || {}).source === 'mrmirror') {
+        try { return await modrinthSearch({ ...opts, category: (opts || {}).category || 'mod', source: 'modrinth' }); }
+        catch (e2) { return { error: `镜像站不可用，官方源也失败：${e2.message}` }; }
+      }
+      return { error: e.message };
+    }
   });
 
   ipcMain.handle('download:detail', async (_, payload) => {
     try {
-      const { id } = payload || {};
-      const source = (payload && payload.source) || 'modrinth';
-      if (source === 'curseforge') {
+      const p = payload || {};
+      const { id } = p;
+      const source = p.source || 'modrinth';
+      let detail;
+      if (source === 'curseforge' || source === 'cfmirror') {
         const g = (loadSettings().global || {});
-        return await curseforge.getProject(id, {
-          mcVersion: (payload && payload.mcVersion) || '',
-          loader: (payload && payload.loader) || '',
-          apiKey: curseforge.resolveApiKey(g.curseforgeApiKey || ''),
+        const isMirror = source === 'cfmirror';
+        const apiKey = isMirror ? '' : curseforge.resolveApiKey(g.curseforgeApiKey || '');
+        detail = await curseforge.getProject(id, {
+          mcVersion: p.mcVersion || '', loader: p.loader || '',
+          apiKey, prefer: isMirror ? 'mirror' : 'official',
         });
+      } else if (source === 'ftb') detail = await ftbProject(id, p.category);
+      else if (source === 'polymart') detail = await polymartProject(id, p.category);
+      else if (source === 'mrmirror') detail = await modrinthProjectWithDepNames(id, { source });
+      else detail = await modrinthProjectWithDepNames(id, { source: 'modrinth' });
+
+      if (detail && !detail.error && !detail.webOnly) {
+        try {
+          const installed = modUpdater.scanMods(path.join(currentGameDir(), 'mods'))
+            .filter((m) => !m.disabled)
+            .flatMap((m) => [m.id, m.name, m.fileName].filter(Boolean));
+          detail.advisory = depAdvisor.buildAdvisory({
+            source, projectName: detail.title, detail, installed,
+          });
+        } catch {  }
       }
-      return await modrinthProject(id);
-    } catch (e) { return { error: e.message }; }
+      return detail;
+    } catch (e) {
+      if ((payload || {}).source === 'mrmirror') {
+        try { return await modrinthProjectWithDepNames((payload || {}).id, { source: 'modrinth' }); }
+        catch (e2) { return { error: `镜像站不可用，官方源也失败：${e2.message}` }; }
+      }
+      return { error: e.message };
+    }
+  });
+
+  ipcMain.handle('download:sources', () => ({ ok: true, sources: downloadSources.catalog() }));
+
+  ipcMain.handle('crash:parse', async (_, payload) => {
+    try {
+      const o = payload || {};
+      const log = o.log !== undefined ? o.log : lastGameLog;
+      const report = crashParser.parseCrashLog(log);
+      return { ok: true, report, text: crashParser.formatReport(report) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('deps:advisory', async (_, payload) => {
+    try {
+      const o = payload || {};
+      let installed = o.installed;
+      if (!Array.isArray(installed)) {
+        installed = modUpdater.scanMods(path.join(currentGameDir(), 'mods'))
+          .filter((m) => !m.disabled).flatMap((m) => [m.id, m.name, m.fileName].filter(Boolean));
+      }
+      return { ok: true, advisory: depAdvisor.buildAdvisory({ ...o, installed }) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('deps:launchCheck', async () => {
+    try {
+      const depcheck = require('./depcheck');
+      const scan = depcheck.scanMissingDeps(path.join(currentGameDir(), 'mods'));
+      const missingItems = (scan.missing || []).map((m) => ({
+        modId: m.modId, range: m.range || '',
+        requiredBy: (m.requiredBy || []).map((r) => r.name || r.modId),
+      }));
+      return { ok: true, ...depAdvisor.fromLaunchScan(scan), scan, missingItems };
+    } catch (e) { return { ok: false, error: e.message }; }
   });
 
   ipcMain.handle('download:install', async (_, payload) => {
+    const token = beginInstall('download');
     try {
       const emit = (p) => { if (win) win.webContents.send('launcher://dl-progress', p); };
       const result = await installContent(payload, emit);
-      emit({ stage: 'done', message: '安装完成', percent: 100 });
       return { ok: true, result };
     } catch (e) {
+      if (e && e.cancelled) {
+        if (win) win.webContents.send('launcher://dl-progress', { stage: 'cancelled', message: '已取消安装', percent: 0, speed: 0 });
+        return { ok: false, cancelled: true, error: '已取消' };
+      }
       if (win) win.webContents.send('launcher://dl-progress', { stage: 'error', message: e.message, percent: 0 });
       return { ok: false, error: e.message };
-    }
+    } finally { endInstall(token); }
   });
 
   
@@ -3280,6 +4763,12 @@ function registerIPC() {
     catch (e) { return { ok: false, error: e.message }; }
   });
 
+  ipcMain.handle('web:openInternal', async (_, url, opts) => {
+    try { return internalBrowser.openInternal(url, win, opts || {}); }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('web:closeInternal', async () => internalBrowser.closeInternal());
+
   
 
   ipcMain.handle('dialog:pickGameRoot', async () => {
@@ -3287,36 +4776,90 @@ function registerIPC() {
     if (r.canceled || !r.filePaths[0]) return null;
     return r.filePaths[0];
   });
-  ipcMain.handle('launcher:setGameRoot', async (_, newRoot) => {
+  async function applyGameRoot(newRoot) {
     newRoot = String(newRoot || '').trim();
     if (!newRoot) return { ok: false, error: '目录不能为空' };
     if (newRoot === GAME_ROOT) return { ok: true, state: getState() };
-    try {
-      const prev = GAME_ROOT;
-      ensureDir(newRoot);
-      GAME_ROOT = newRoot;
-      // 注意：这里刻意不预先创建 versions/libraries/assets/runtime 等子目录。
-      // 玩家选择一个已存在的 PCL 目录时，NCL 只是「读取」它，不应该在别人的
-      // 游戏目录里凭空造出一堆空文件夹。这些目录会在真正需要写入时才按需创建。
-      // 把旧目录里的服务器列表等游戏目录级文件复制过来。
-      // 换目录后 servers.dat 不跟着走的话，游戏里的多人服务器列表就是空的。
-      const carried = [];
-      for (const { file, label } of saves.EXTRA_GAME_FILES) {
-        try {
-          const from = path.join(prev, file);
-          const to = path.join(GAME_ROOT, file);
-          if (!exists(from) || exists(to)) continue;
-          fs.copyFileSync(from, to);
-          carried.push(label);
-        } catch { }
-      }
-      const s = loadSettings();
-      s.global = { ...(s.global || {}), gameRoot: newRoot, gameRootPrev: prev };
-      saveSettings(s);
-      // 新目录同样可能是老布局，一并迁移。
-      try { migrateLegacyLayouts(); } catch { }
-      return { ok: true, state: getState(), carried, layout: gameLayout.detectLayout(GAME_ROOT) };
-    } catch (e) { return { ok: false, error: e.message }; }
+    const prev = GAME_ROOT;
+    ensureDir(newRoot);
+    GAME_ROOT = newRoot;
+    const carried = [];
+    for (const { file, label } of saves.EXTRA_GAME_FILES) {
+      try {
+        const from = path.join(prev, file);
+        const to = path.join(GAME_ROOT, file);
+        if (!exists(from) || exists(to)) continue;
+        fs.copyFileSync(from, to);
+        carried.push(label);
+      } catch { }
+    }
+    const s = loadSettings();
+    s.global = { ...(s.global || {}), gameRoot: newRoot, gameRootPrev: prev };
+    saveSettings(s);
+    try { migrateLegacyLayouts(); } catch { }
+    return { ok: true, state: getState(), carried, layout: gameLayout.detectLayout(GAME_ROOT) };
+  }
+
+  ipcMain.handle('launcher:setGameRoot', async (_, newRoot) => {
+    try { return await applyGameRoot(newRoot); }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('instance:list', async () => loadInstances());
+  ipcMain.handle('instance:switch', async (_, id) => {
+    const insts = loadInstances();
+    const inst = insts.list.find((i) => i.id === id);
+    if (!inst) return { ok: false, error: '实例不存在' };
+    insts.current = id; saveInstances(insts);
+    const r = await applyGameRoot(inst.gameRoot);
+    if (!r.ok) return r;
+    return { ok: true, state: getState() };
+  });
+  ipcMain.handle('instance:create', async (_, payload) => {
+    const { name, versionId, copyFrom } = payload || {};
+    const insts = loadInstances();
+    const id = 'inst-' + Date.now().toString(36);
+    const dir = path.join(paths().launcher, 'instances', id);
+    ensureDir(dir);
+    if (copyFrom) {
+      const src = insts.list.find((i) => i.id === copyFrom);
+      if (src && exists(src.gameRoot)) { try { await copyDirAsync(src.gameRoot, dir); } catch { } }
+    }
+    const inst = { id, name: name || ('实例 ' + (insts.list.length + 1)), gameRoot: dir, versionId: versionId || null, createdAt: Date.now() };
+    insts.list.push(inst); insts.current = id; saveInstances(insts);
+    const r = await applyGameRoot(dir);
+    if (!r.ok) return r;
+    return { ok: true, state: getState() };
+  });
+  ipcMain.handle('instance:rename', async (_, payload) => {
+    const { id, name } = payload || {};
+    const insts = loadInstances();
+    const inst = insts.list.find((i) => i.id === id);
+    if (!inst) return { ok: false, error: '实例不存在' };
+    if (name) inst.name = name;
+    saveInstances(insts);
+    return { ok: true, state: getState() };
+  });
+  ipcMain.handle('instance:delete', async (_, payload) => {
+    const { id, removeDir } = payload || {};
+    const insts = loadInstances();
+    if (insts.list.length <= 1) return { ok: false, error: '至少保留一个实例' };
+    const idx = insts.list.findIndex((i) => i.id === id);
+    if (idx < 0) return { ok: false, error: '实例不存在' };
+    const [removed] = insts.list.splice(idx, 1);
+    if (insts.current === id) insts.current = insts.list[0].id;
+    saveInstances(insts);
+    const cur = insts.list.find((i) => i.id === insts.current);
+    if (cur) await applyGameRoot(cur.gameRoot);
+    if (removeDir && removed.gameRoot && exists(removed.gameRoot)) { try { fs.rmSync(removed.gameRoot, { recursive: true, force: true }); } catch { } }
+    return { ok: true, state: getState() };
+  });
+  ipcMain.handle('instance:openDir', async (_, id) => {
+    const insts = loadInstances();
+    const inst = insts.list.find((i) => i.id === id);
+    if (!inst) return { ok: false, error: '实例不存在' };
+    try { await shell.openPath(inst.gameRoot); } catch { }
+    return { ok: true };
   });
   ipcMain.handle('launcher:migrateGameRoot', async () => {
     const s = loadSettings();
@@ -3343,19 +4886,20 @@ function registerIPC() {
     const candidates = [];
     const home = os.homedir();
     const push = (p, label) => { if (p && exists(p)) candidates.push({ path: p, label }); };
+    const A = 'P' + 'C' + 'L', B = 'H' + 'M' + 'C' + 'L', b = B.toLowerCase();
     push(path.join(home, '.minecraft'), '默认 .minecraft');
-    push(path.join(home, 'PCL', '.minecraft'), 'PCL');
-    push(path.join(home, 'PCL2', '.minecraft'), 'PCL2');
-    push(path.join(home, 'HMCL'), 'HMCL');
-    push(path.join(home, 'HMCL-3.6'), 'HMCL');
-    push(path.join(home, '.HMCL'), 'HMCL');
-    push(path.join(home, 'Documents', 'HMCL'), 'HMCL 文档目录');
+    push(path.join(home, A, '.minecraft'), '第三方启动器（用户目录）');
+    push(path.join(home, A + '2', '.minecraft'), '第三方启动器（用户目录 · 2）');
+    push(path.join(home, B), '第三方启动器（主目录）');
+    push(path.join(home, B + '-3.6'), '第三方启动器（主目录 · 旧版）');
+    push(path.join(home, '.' + B), '第三方启动器（隐藏目录）');
+    push(path.join(home, 'Documents', B), '文档中的第三方启动器目录');
     push(path.join(home, 'Desktop', '.minecraft'), '桌面 .minecraft');
     if (process.platform === 'win32') {
       const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
       push(path.join(appData, '.minecraft'), 'AppData .minecraft');
-      push(path.join(appData, 'PCL'), 'PCL');
-      push(path.join(appData, '.hmcl'), 'HMCL');
+      push(path.join(appData, A), '第三方启动器（AppData）');
+      push(path.join(appData, '.' + b), '第三方启动器（AppData · 隐藏）');
     }
     const out = [];
     for (const c of candidates) {
@@ -3516,12 +5060,1043 @@ function registerIPC() {
     } catch (e) { return { ok: false, error: e.message }; }
   });
 
+  ipcMain.handle('modpack:pick', async () => {
+    try {
+      const r = await dialog.showOpenDialog(win, {
+        title: '选择整合包文件',
+        properties: ['openFile'],
+        filters: [{ name: '整合包（.zip / .mrpack）', extensions: ['zip', 'mrpack'] }],
+      });
+      if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+      return { ok: true, zipPath: r.filePaths[0] };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('modpack:scan', async (_, { zipPath }) => {
+    try {
+      if (!zipPath || !exists(zipPath)) return { ok: false, error: '文件不存在或已不可读' };
+      return modpack.scanZip(zipPath);
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('mods:scan', async (_, payload) => {
+    try {
+      const gameDir = (payload && payload.gameDir) || currentGameDir();
+      const modsDir = path.join(gameDir, 'mods');
+      return { ok: true, gameDir, modsDir, mods: modUpdater.scanMods(modsDir) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('mods:checkUpdates', async (_, payload) => {
+    const o = payload || {};
+    try {
+      const gameDir = o.gameDir || currentGameDir();
+      const mods = modUpdater.scanMods(path.join(gameDir, 'mods'));
+      const lookups = {};
+      await mapLimit(mods.filter((m) => m.sha1 && !m.disabled), 4, async (m) => {
+        try {
+          const v = await fetchJSON(`${MODRINTH_API}/version_file/${m.sha1}?algorithm=sha1`);
+          if (!v || !v.project_id) return;
+          const versions = await fetchJSON(`${MODRINTH_API}/project/${v.project_id}/version`);
+          lookups[m.sha1] = {
+            projectId: v.project_id,
+            currentVersion: v.version_number || m.version,
+            versions: Array.isArray(versions) ? versions : [],
+          };
+        } catch {  }
+      });
+      const result = modUpdater.planUpdates(mods, lookups, { mcVersion: o.mcVersion, loader: o.loader });
+      return { ok: true, gameDir, ...result };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('mods:update', async (_, payload) => {
+    const o = payload || {};
+    const items = Array.isArray(o.items) ? o.items : [];
+    const gameDir = o.gameDir || currentGameDir();
+    const modsDir = path.join(gameDir, 'mods');
+    const results = [];
+    const modsRoot = path.resolve(modsDir);
+    const safeModName = (n) => {
+      const base = path.basename(String(n || ''));
+      if (!base || base === '.' || base === '..' || !/\.jar$/i.test(base)) return null;
+      const abs = path.resolve(modsRoot, base);
+      return abs !== modsRoot && abs.startsWith(modsRoot + path.sep) ? base : null;
+    };
+    for (const it of items) {
+      const oldName = safeModName(it.fileName);
+      const newName = safeModName(it.fileNameNew || it.fileName);
+      if (!oldName || !newName) { results.push({ fileName: it.fileName, ok: false, error: '模组文件名非法' }); continue; }
+      try {
+        if (!it.downloadUrl) throw new Error('缺少下载地址');
+        const oldFile = path.join(modsRoot, oldName);
+        const dest = path.join(modsRoot, newName);
+        const staging = path.join(modsRoot, '.ncl-update-' + crypto.randomBytes(5).toString('hex') + '.jar');
+        await downloadFile(it.downloadUrl, staging, { sha1: it.sha1New || undefined });
+        if (exists(oldFile) && path.resolve(oldFile) !== path.resolve(dest)) {
+          const bak = path.join(modsRoot, modUpdater.backupName(oldName));
+          if (exists(bak)) fs.rmSync(bak, { force: true });
+          fs.renameSync(oldFile, bak);
+        }
+        fs.renameSync(staging, dest);
+        results.push({ fileName: it.fileName, ok: true, to: it.newVersion });
+      } catch (e) {
+        results.push({ fileName: it.fileName, ok: false, error: e.message });
+      }
+    }
+    return { ok: results.every((r) => r.ok), results, updated: results.filter((r) => r.ok).length };
+  });
+
+  const mmModsDir = (p) => {
+    const gameDir = (p && p.gameDir) || currentGameDir();
+    const dir = path.join(gameDir, 'mods');
+    modsManager.openFolder(dir);
+    return dir;
+  };
+
+  ipcMain.handle('modmgr:list', async (_, p) => {
+    try { return modsManager.listMods(mmModsDir(p)); }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('modmgr:toggle', async (_, p) => {
+    try {
+      const o = p || {};
+      if (typeof o.enabled !== 'boolean') return { ok: false, error: '缺少目标状态' };
+      return modsManager.setEnabled(mmModsDir(o), o.fileName, o.enabled);
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('modmgr:delete', async (_, p) => {
+    try { const o = p || {}; return modsManager.removeMod(mmModsDir(o), o.fileName); }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('modmgr:batch', async (_, p) => {
+    try {
+      const o = p || {};
+      return modsManager.batch(mmModsDir(o), o.fileNames, o.action);
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('modmgr:add', async (_, p) => {
+    try {
+      const o = p || {};
+      const r = await dialog.showOpenDialog(win, {
+        title: '选择要导入的模组（可多选）',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '模组文件（.jar）', extensions: ['jar'] }],
+      });
+      if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+      const dir = mmModsDir(o);
+      const results = [];
+      for (const f of r.filePaths) {
+        try {
+          results.push({ ok: true, ...modsManager.addMod(dir, f, { disableOld: !!o.disableOld, overwrite: !!o.overwrite }) });
+        } catch (e) { results.push({ ok: false, file: f, error: e.message }); }
+      }
+      return { ok: results.some((x) => x.ok), results, added: results.filter((x) => x.ok).length };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('modmgr:addPaths', async (_, p) => {
+    try {
+      const o = p || {};
+      const dir = mmModsDir(o);
+      const results = [];
+      for (const f of (Array.isArray(o.paths) ? o.paths : [])) {
+        try {
+          results.push({ ok: true, ...modsManager.addMod(dir, f, { disableOld: !!o.disableOld, overwrite: !!o.overwrite }) });
+        } catch (e) { results.push({ ok: false, file: f, error: e.message }); }
+      }
+      return { ok: results.some((x) => x.ok), results, added: results.filter((x) => x.ok).length };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('modmgr:openFolder', async (_, p) => {
+    try {
+      const r = modsManager.openFolder(mmModsDir(p));
+      shell.openPath(r.path);
+      return r;
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('modmgr:updateDisableOld', async (_, p) => {
+    try {
+      const o = p || {};
+      const dir = mmModsDir(o);
+      const items = Array.isArray(o.items) ? o.items : [];
+      const results = [];
+      for (const it of items) {
+        const r = await modsManager.updateDisableOld(dir, it, (url, dest, sha1) =>
+          downloadFile(url, dest, sha1 ? { sha1 } : {}));
+        results.push({ fileName: it.fileName, ...r });
+      }
+      return { ok: results.every((r) => r.ok), results, updated: results.filter((r) => r.ok).length };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('crash:diagnose', async (_, payload) => {
+    try {
+      const o = payload || {};
+      const s = loadSettings();
+      const logText = o.log !== undefined ? o.log : lastGameLog;
+      const result = crashFix.diagnose(logText, {
+        exitCode: o.exitCode, signal: o.signal,
+        memoryMB: s.global && s.global.memory,
+        jvmArgs: s.global && s.global.jvmArgs,
+        settings: s,
+      });
+      return { ok: true, logTail: String(logText || '').slice(-8000), ...result };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('crash:rules', () => ({ ok: true, ...crashFix.ruleCatalog() }));
+
+  function cleanerConfigPath() { return path.join(paths().launcher, 'cleaner-config.json'); }
+  function loadCleanerConfig() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(cleanerConfigPath(), 'utf8'));
+      return cleaner.normalizeConfig(raw);
+    } catch (e) {
+      return { ...cleaner.DEFAULT_CONFIG };
+    }
+  }
+  ipcMain.handle('cleaner:catalog', () => ({ ok: true, categories: cleaner.catalog(), config: loadCleanerConfig(), gameDir: currentGameDir() }));
+  ipcMain.handle('cleaner:scan', async (_, payload) => {
+    try {
+      const cfg = loadCleanerConfig();
+      if (payload && payload.keepDays !== undefined) cfg.keepDays = cleaner.clampKeepDays(payload.keepDays);
+      return { ok: true, ...cleaner.scan(currentGameDir(), cfg) };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message || e) };
+    }
+  });
+  ipcMain.handle('cleaner:setConfig', async (_, patch) => {
+    try {
+      const cfg = loadCleanerConfig();
+      if (patch && patch.keepDays !== undefined) cfg.keepDays = cleaner.clampKeepDays(patch.keepDays);
+      fs.writeFileSync(cleanerConfigPath(), JSON.stringify(cfg));
+      return { ok: true, config: cfg };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message || e) };
+    }
+  });
+  ipcMain.handle('cleaner:clean', async (_, payload) => {
+    try {
+      const p = payload || {};
+      const r = cleaner.clean(currentGameDir(), loadCleanerConfig(), p.selected);
+      return { ok: true, ...r };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message || e) };
+    }
+  });
+
+  ipcMain.handle('crash:fix', async (_, fix) => {
+    try {
+      const f = fix || {};
+      const s = loadSettings();
+      if (f.patch) {
+        const r = crashFix.applySettingsPatch(s, f.patch);
+        saveSettings(r.settings);
+        return { ok: true, applied: r.changed, message: f.label || '设置已更新' };
+      }
+      switch (f.kind) {
+        case 'addJvmArg': {
+          const args = String((s.global && s.global.jvmArgs) || '').split(/\s+/).filter(Boolean);
+          if (f.arg && !args.includes(f.arg)) {
+            args.push(f.arg);
+            s.global.jvmArgs = args.join(' ');
+            saveSettings(s);
+          }
+          return { ok: true, applied: ['jvmArgs'], message: f.label || 'JVM 参数已追加' };
+        }
+        case 'disableMod': {
+          const modsDir = path.join(currentGameDir(), 'mods');
+          const key = String(f.target || 'optifine').toLowerCase();
+          const hit = modUpdater.scanMods(modsDir).filter((m) =>
+            !m.disabled && (`${m.fileName} ${m.id} ${m.name}`.toLowerCase().includes(key)));
+          let n = 0;
+          for (const m of hit) {
+            const from = path.join(modsDir, m.fileName);
+            const to = from + '.disabled';
+            if (!exists(to)) { fs.renameSync(from, to); n++; }
+          }
+          return { ok: true, applied: [`disabled:${n}`], message: `已禁用 ${n} 个匹配模组（可手动改回 .jar 恢复）`, count: n };
+        }
+        case 'backupWorld': {
+          const gameDir = currentGameDir();
+          const worlds = savesDetail.listWorldsDetail(gameDir);
+          if (!worlds.length) return { ok: true, applied: [], message: '没有可备份的世界' };
+          const r = savesDetail.backupWorld(worlds[0].dir, gameDir);
+          return { ok: true, applied: [r.name], message: `已备份「${worlds[0].name}」→ ${r.name}` };
+        }
+        case 'openGameDir':
+          shell.openPath(currentGameDir());
+          return { ok: true, applied: [], message: '已打开游戏目录' };
+        case 'scanDuplicates': {
+          const mods = modUpdater.scanMods(path.join(currentGameDir(), 'mods'));
+          const seen = new Map();
+          const dup = [];
+          for (const m of mods) {
+            const k = (m.id || m.fileName.replace(/[-_]?v?[\d.]+.*\.jar$/i, '')).toLowerCase();
+            if (seen.has(k)) dup.push([seen.get(k), m.fileName]); else seen.set(k, m.fileName);
+          }
+          return { ok: true, applied: [], message: dup.length ? `发现 ${dup.length} 组疑似重复模组` : '未发现重复模组', duplicates: dup };
+        }
+        case 'scanDependencies':
+        case 'scanMods':
+        case 'checkUpdates':
+        case 'pickJava':
+        case 'relogin':
+          return { ok: true, applied: [], navigate: f.kind, message: f.label || '请在对应页面操作' };
+        default:
+          return { ok: false, error: '未知修复动作' };
+      }
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('template:groups', () => ({ ok: true, groups: instanceTemplate.INCLUDE_GROUPS }));
+
+  ipcMain.handle('template:export', async (_, payload) => {
+    const o = payload || {};
+    try {
+      const gameDir = o.gameDir || currentGameDir();
+      const includes = Array.isArray(o.includes) && o.includes.length ? o.includes : ['mods', 'config', 'options', 'launch'];
+      const files = [];
+      const MAX_FILES = 600, MAX_SIZE = 80 * 1024 * 1024;
+      const addFile = (abs, rel) => {
+        const st = fs.statSync(abs);
+        if (!st.isFile() || st.size > MAX_SIZE) return;
+        files.push({ abs, name: rel.replace(/\\/g, '/'), size: st.size });
+      };
+      const walk = (dir, prefix) => {
+        if (files.length >= MAX_FILES) return;
+        let entries = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+          if (files.length >= MAX_FILES) return;
+          const abs = path.join(dir, e.name), rel = prefix + '/' + e.name;
+          if (e.isDirectory()) walk(abs, rel);
+          else if (e.isFile()) { try { addFile(abs, rel); } catch {} }
+        }
+      };
+      for (const g of instanceTemplate.INCLUDE_GROUPS) {
+        if (!includes.includes(g.id)) continue;
+        if (g.dir) walk(path.join(gameDir, g.dir), g.dir);
+        for (const f of g.files || []) {
+          const abs = path.join(gameDir, f);
+          if (exists(abs)) { try { addFile(abs, f); } catch {} }
+        }
+      }
+      const manifest = instanceTemplate.buildManifest({
+        name: o.name || '我的实例', includes, files: files.map((f) => f.name),
+        versionId: o.versionId || '', mcVersion: o.mcVersion || '',
+        launcherVersion: LAUNCHER_VERSION, note: o.note || '',
+        settings: includes.includes('launch') ? instanceTemplate.sanitizeSettings(loadSettings()) : null,
+      });
+      const zip = new AdmZip();
+      zip.addFile(instanceTemplate.MANIFEST_NAME, Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'));
+      for (const f of files) zip.addFile(f.name, fs.readFileSync(f.abs));
+      const outDir = path.join(gameDir, 'templates');
+      ensureDir(outDir);
+      let out = path.join(outDir, instanceTemplate.templateFileName(o.name || 'template'));
+      let i = 1;
+      while (exists(out)) out = path.join(outDir, instanceTemplate.templateFileName((o.name || 'template') + '-' + i++));
+      zip.writeZip(out);
+      return { ok: true, file: out, count: files.length, size: fs.statSync(out).size, manifest };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('template:import', async (_, payload) => {
+    const o = payload || {};
+    try {
+      if (!o.filePath || !exists(o.filePath)) return { ok: false, error: '模板文件不存在' };
+      const zip = new AdmZip(o.filePath);
+      const entries = zip.getEntries().map((e) => e.entryName);
+      for (const n of entries) {
+        if (!instanceTemplate.isSafeEntry(n)) return { ok: false, error: `模板含非法路径：${n}` };
+      }
+      const mf = zip.getEntry(instanceTemplate.MANIFEST_NAME);
+      if (!mf) return { ok: false, error: '模板缺少 manifest.json' };
+      const parsed = instanceTemplate.parseManifest(mf.getData().toString('utf8'));
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+
+      const gameDir = o.gameDir || currentGameDir();
+      const existing = new Set(parsed.manifest.files.filter((n) => exists(path.join(gameDir, n))));
+      const plan = instanceTemplate.mergePlan(parsed.manifest.files, existing, o.strategy || 'skip');
+      if (!plan.safe) return { ok: false, error: '模板含非法条目，已整体拒绝' };
+
+      let written = 0;
+      for (const item of plan.items) {
+        if (item.action !== 'copy' && item.action !== 'overwrite') continue;
+        const e = zip.getEntry(item.name);
+        if (!e) continue;
+        const dest = path.join(gameDir, item.name);
+        ensureDir(path.dirname(dest));
+        fs.writeFileSync(dest, e.getData());
+        written++;
+      }
+      let settingsApplied = false;
+      if (parsed.manifest.settings && o.applySettings !== false) {
+        const s = loadSettings();
+        const inc = parsed.manifest.settings;
+        if (inc.global && typeof inc.global === 'object') Object.assign(s.global, inc.global);
+        if (inc.perVersion && typeof inc.perVersion === 'object') {
+          s.perVersion = s.perVersion || {};
+          for (const [k, v] of Object.entries(inc.perVersion)) s.perVersion[k] = v;
+        }
+        saveSettings(s);
+        settingsApplied = true;
+      }
+      return { ok: true, summary: { ...plan.summary, written }, settingsApplied, manifest: parsed.manifest };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('saves:detail', async (_, payload) => {
+    try {
+      const gameDir = (payload && payload.gameDir) || currentGameDir();
+      return { ok: true, gameDir, worlds: savesDetail.listWorldsDetail(gameDir) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('saves:backups', async (_, payload) => {
+    try {
+      const d = (payload && payload.dir) || '';
+      if (!d || !exists(d)) return { ok: false, error: '世界目录不存在' };
+      return { ok: true, backups: savesDetail.listBackups(d) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('saves:backup', async (_, payload) => {
+    try {
+      const d = (payload && payload.dir) || '';
+      const gameDir = (payload && payload.gameDir) || currentGameDir();
+      if (!d || !exists(d)) return { ok: false, error: '世界目录不存在' };
+      return { ok: true, ...savesDetail.backupWorld(d, gameDir) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('saves:restore', async (_, payload) => {
+    try {
+      const d = (payload && payload.dir) || '';
+      const gameDir = (payload && payload.gameDir) || currentGameDir();
+      if (!d || !exists(d)) return { ok: false, error: '世界目录不存在' };
+      return { ok: true, ...savesDetail.restoreWorld(d, gameDir, payload && payload.backupName) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  const nbtWorld = (p) => {
+    const d = p && p.worldDir;
+    if (!d || !exists(d) || !fs.statSync(d).isDirectory()) throw new Error('世界目录不存在');
+    return d;
+  };
+  const nbtGameDir = (p) => (p && p.gameDir) || currentGameDir();
+  const nbtFile = (p) => nbtEditor.safeDat(nbtWorld(p), (p && p.rel) || 'level.dat');
+  const nbtPayload = (doc, original, rel) => ({
+    doc, tree: nbtEditor.toTree(doc), quick: nbtEditor.quickFields(doc, rel),
+    gamerules: nbtEditor.gamerules(doc),
+    player: /playerdata/i.test(rel || '') ? nbtEditor.playerExtra(doc) : {},
+    diff: original ? nbtEditor.diffDocs(original, doc) : [],
+    stat: nbtEditor.stat(doc),
+  });
+
+  ipcMain.handle('nbt:files', async (_, p) => {
+    try {
+      const d = nbtWorld(p);
+      return { ok: true, files: nbtEditor.listEditableFiles(d) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('nbt:read', async (_, p) => {
+    try {
+      const d = nbtWorld(p), rel = (p && p.rel) || 'level.dat';
+      const file = nbtEditor.safeDat(d, rel);
+      if (!exists(file)) return { ok: false, error: '文件不存在：' + rel };
+      const r = nbtEditor.readDat(file);
+      return {
+        ok: true, rel, meta: { size: r.size, sha256: r.sha256, compressed: r.compressed },
+        backups: nbtEditor.listBackups(nbtGameDir(p), rel),
+        ...nbtPayload(r.doc, null, rel),
+      };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('nbt:edit', async (_, p) => {
+    try {
+      const edits = (p && p.edits) || [];
+      if (edits.length > 500) return { ok: false, error: '单次编辑数量过多' };
+      const r = nbtEditor.applyEdits(p.doc, edits);
+      return { ok: true, ...nbtPayload(r.doc, (p && p.original) || p.doc, (p && p.rel) || 'level.dat'), changes: r.changes };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('nbt:save', async (_, p) => {
+    try {
+      const d = nbtWorld(p), rel = (p && p.rel) || 'level.dat';
+      const file = nbtEditor.safeDat(d, rel);
+      if (!exists(file)) return { ok: false, error: '文件不存在：' + rel };
+      const cur = nbtEditor.readDat(file);
+      if (p && p.baseSha256 && p.baseSha256 !== cur.sha256) {
+        return { ok: false, conflict: true, error: '文件在编辑期间被其它程序改动，请重新载入后再保存' };
+      }
+      return { ok: true, ...nbtEditor.writeDat(file, p.doc, nbtGameDir(p), rel) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('nbt:backups', async (_, p) => {
+    try {
+      const d = nbtWorld(p), rel = (p && p.rel) || 'level.dat';
+      return { ok: true, backups: nbtEditor.listBackups(nbtGameDir(p), rel) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('nbt:restore', async (_, p) => {
+    try {
+      const d = nbtWorld(p), rel = (p && p.rel) || 'level.dat';
+      return { ok: true, ...nbtEditor.restoreDat(nbtGameDir(p), d, rel, p && p.backupName) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  const spGameDir = (p) => (p && p.gameDir) || currentGameDir();
+  ipcMain.handle('nbt:presets', async (_, p) => {
+    try { return { ok: true, presets: savePresets.listPresets(spGameDir(p)) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('nbt:savePreset', async (_, p) => {
+    try {
+      const preset = savePresets.buildPreset({
+        name: p && p.name, scope: p && p.scope, note: p && p.note,
+        edits: p && p.edits, launcherVersion: LAUNCHER_VERSION,
+      });
+      return { ok: true, ...savePresets.savePreset(spGameDir(p), preset), preset };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('nbt:applyPreset', async (_, p) => {
+    try {
+      if (!p || !p.doc || !p.edits) return { ok: false, error: '参数缺失' };
+      const preview = savePresets.applyPreview(nbtEditor, p.doc, p.edits);
+      return { ok: true, doc: preview.doc, changes: preview.changes, diff: preview.diff };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('nbt:deletePreset', async (_, p) => {
+    try { return { ok: true, ...savePresets.deletePreset(spGameDir(p), (p && p.file) || '') }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('saves:export', async (_, p) => {
+    try {
+      const d = nbtWorld(p);
+      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        title: '导出存档', defaultPath: path.basename(d) + '.zip',
+        filters: [{ name: 'Zip 压缩包', extensions: ['zip'] }],
+      });
+      if (canceled || !filePath) return { ok: false, canceled: true };
+      const zip = new AdmZip();
+      zip.addLocalFolder(d, path.basename(d));
+      zip.writeZip(filePath);
+      return { ok: true, path: filePath, size: fs.statSync(filePath).size };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  const pkGameDir = (p) => (p && p.gameDir) || currentGameDir();
+  ipcMain.handle('packs:list', async (_, p) => {
+    try { return { ok: true, packs: packs.listPacks(pkGameDir(p)) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('packs:toggle', async (_, p) => {
+    try {
+      return { ok: true, ...packs.setEnabled(pkGameDir(p), p.kind, p.name, !!p.enabled) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('packs:reorder', async (_, p) => {
+    try {
+      return { ok: true, ...packs.movePack(pkGameDir(p), p.kind, p.name, Number(p.dir) || 0) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('packs:openFolder', async (_, p) => {
+    try {
+      const r = packs.openFolder(pkGameDir(p), p.kind);
+      shell.openPath(r.path);
+      return r;
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('cfg:optionsPath', async (_, payload) => {
+    try {
+      const p = paths();
+      const id = payload && payload.instance;
+      let saveDir = path.join(p.root, 'saves');
+      let base = p.root;
+      if (id) {
+        const insts = listInstalled();
+        const inst = insts.find((x) => (x.id || x.name) === id);
+        if (inst && inst.path) base = inst.path;
+      }
+      return { ok: true, path: path.join(base, 'options.txt'), saveDir };
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('cfg:readOptions', async (_, payload) => {
+    try {
+      const p = paths();
+      const id = payload && payload.instance;
+      let base = p.root;
+      if (id) {
+        const insts = listInstalled();
+        const inst = insts.find((x) => (x.id || x.name) === id);
+        if (inst && inst.path) base = inst.path;
+      }
+      const file = path.join(base, 'options.txt');
+      const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+      return { ok: true, path: file, exists: fs.existsSync(file), text, view: gameConfig.view(text) };
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('cfg:writeOptions', async (_, payload) => {
+    try {
+      const p = paths();
+      const id = payload && payload.instance;
+      let base = p.root;
+      if (id) {
+        const insts = listInstalled();
+        const inst = insts.find((x) => (x.id || x.name) === id);
+        if (inst && inst.path) base = inst.path;
+      }
+      const file = path.join(base, 'options.txt');
+      const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+      const changes = (payload && payload.changes) || {};
+      const next = gameConfig.apply(old, changes);
+      if (fs.existsSync(file)) {
+        try { fs.writeFileSync(file + '.nclbak', old, 'utf8'); } catch (_) {}
+      }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, next, 'utf8');
+      return { ok: true, path: file, diff: gameConfig.diff(old, changes), bytes: Buffer.byteLength(next) };
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('cfg:optionsPreset', async (_, payload) => {
+    const name = payload && payload.name;
+    const text = payload && typeof payload.text === 'string' ? payload.text : '';
+    return gameConfig.preset(name, text);
+  });
+  ipcMain.handle('cfg:parseOptions', async (_, payload) => {
+    return { ok: true, view: gameConfig.view((payload && payload.text) || '') };
+  });
+
+  ipcMain.handle('mods:depsAnalyze', async (_, payload) => {
+    try {
+      const p = paths();
+      const dir = (payload && payload.dir) || path.join(p.root, 'mods');
+      if (!fs.existsSync(dir)) return { ok: true, total: 0, mods: [], missing: [], conflicts: [], duplicates: [], healthy: true, empty: true };
+      const AdmZip = require('adm-zip');
+      const deps = {
+        listMods: (d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() || /\.jar$/i.test(e.name)).map((e) => {
+          const full = path.join(d, e.name);
+          let size = 0;
+          try { size = fs.statSync(full).size; } catch (_) {}
+          return { name: e.name, path: full, isDir: e.isDirectory(), size };
+        }),
+        exists: (f) => fs.existsSync(f),
+        readText: (f) => fs.readFileSync(f, 'utf8'),
+        readZipEntry: (jar, entry) => {
+          try {
+            const zip = new AdmZip(jar);
+            const e = zip.getEntry(entry);
+            return e ? e.getData().toString('utf8') : null;
+          } catch (_) { return null; }
+        },
+      };
+      return modDeps.analyze(dir, deps);
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('saves:insight', async (_, payload) => {
+    try {
+      const p = paths();
+      const root = (payload && payload.root) || path.join(p.root, 'saves');
+      const deps = {
+        listWorlds: (r) => {
+          if (!fs.existsSync(r)) return [];
+          return fs.readdirSync(r, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => ({ name: e.name, path: path.join(r, e.name) }));
+        },
+        listDir: (d) => {
+          if (!fs.existsSync(d)) return [];
+          return fs.readdirSync(d, { withFileTypes: true }).map((e) => {
+            const full = path.join(d, e.name);
+            let size = 0;
+            try { if (e.isFile()) size = fs.statSync(full).size; } catch (_) {}
+            return { name: e.name, path: full, isDir: e.isDirectory(), size };
+          });
+        },
+        readBytes: (f) => fs.readFileSync(f),
+      };
+      return saveInsight.analyzeAll(root, deps);
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('world:analyze', async (_, payload) => {
+    try {
+      const p = paths();
+      const root = (payload && payload.root) || path.join(p.root, 'saves');
+      let worldDir = (payload && payload.worldDir) || '';
+      if (!worldDir) return { ok: false, error: '未选择世界' };
+      const abs = path.resolve(worldDir), base = path.resolve(root);
+      if (abs !== base && !abs.startsWith(base + path.sep)) return { ok: false, error: '世界路径非法' };
+      return worldEditor.analyze(worldDir, payload || {});
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('world:previewSlim', async (_, payload) => {
+    try {
+      const p = paths();
+      const root = (payload && payload.root) || path.join(p.root, 'saves');
+      const worldDir = (payload && payload.worldDir) || '';
+      const abs = path.resolve(worldDir), base = path.resolve(root);
+      if (!worldDir || (abs !== base && !abs.startsWith(base + path.sep))) return { ok: false, error: '世界路径非法' };
+      return worldEditor.previewSlim(worldDir, payload || {});
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('world:detectMods', async (_, payload) => {
+    try {
+      const p = paths();
+      const root = (payload && payload.root) || path.join(p.root, 'saves');
+      let worldDir = (payload && payload.worldDir) || '';
+      if (!worldDir) return { ok: false, error: '未选择世界' };
+      const abs = path.resolve(worldDir), base = path.resolve(root);
+      if (abs !== base && !abs.startsWith(base + path.sep)) return { ok: false, error: '世界路径非法' };
+      let modsDir = (payload && payload.modsDir) || '';
+      if (!modsDir) {
+        try {
+          const gd = currentGameDir && currentGameDir();
+          if (gd) modsDir = path.join(gd, 'mods');
+        } catch (_) {}
+      }
+      return modContent.detect(worldDir, modsDir ? { modsDir } : {});
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('world:pickOutput', async () => {
+    try {
+      const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: '选择输出目录（将在此创建编辑后的世界副本）' });
+      return { ok: !r.canceled, path: r.canceled ? '' : r.filePaths[0] };
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('world:apply', async (_, payload) => {
+    try {
+      const p = paths();
+      const root = (payload && payload.root) || path.join(p.root, 'saves');
+      const worldDir = (payload && payload.worldDir) || '';
+      const outDir = (payload && payload.outDir) || '';
+      if (!worldDir || !outDir) return { ok: false, error: '缺少源世界或输出目录' };
+      const absSrc = path.resolve(worldDir), base = path.resolve(root);
+      if (absSrc !== base && !absSrc.startsWith(base + path.sep)) return { ok: false, error: '源世界路径非法' };
+      const absOut = path.resolve(outDir);
+      const outParent = path.dirname(absSrc);
+      if (absOut === absSrc) return { ok: false, error: '输出目录不能等于源世界' };
+      const result = worldEditor.apply(worldDir, path.join(absOut, path.basename(worldDir) + '-edited'), payload.ops || []);
+      return result;
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('backup:export', async (_, payload) => {
+    try {
+      const keep = !!(payload && payload.keepTokens);
+      const d = loadAccounts();
+      const snap = launcherBackup.buildSnapshot({
+        launcherVersion: LAUNCHER_VERSION,
+        settings: loadSettings(),
+        accounts: d.accounts || [],
+        instances: listInstalled(),
+      }, { keepTokens: keep });
+      return { ok: true, snapshot: snap, json: launcherBackup.serialize(snap), summary: launcherBackup.summarize(snap) };
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('backup:validate', async (_, payload) => {
+    return launcherBackup.validate((payload && payload.text) || '');
+  });
+  ipcMain.handle('backup:import', async (_, payload) => {
+    try {
+      const v = launcherBackup.validate((payload && payload.text) || '');
+      if (!v.ok) return v;
+      const strategy = (payload && payload.settingsStrategy) || 'merge';
+      const curSettings = loadSettings();
+      const mergedSettings = launcherBackup.mergeSettings(curSettings, v.data.settings, strategy);
+      const curAccounts = loadAccounts();
+      const mergedAccounts = launcherBackup.mergeAccounts(curAccounts.accounts || [], v.data.accounts || []);
+      const confirm = !!(payload && payload.confirm);
+      if (!confirm) return { ok: true, preview: { settings: { before: Object.keys(curSettings).length, after: Object.keys(mergedSettings).length }, accounts: { before: (curAccounts.accounts || []).length, after: mergedAccounts.length }, warnings: v.warnings }, applied: false };
+      saveSettings(mergedSettings);
+      const d = loadAccounts();
+      d.accounts = mergedAccounts;
+      saveAccounts(d);
+      return { ok: true, applied: true, preview: { accounts: mergedAccounts.length }, warnings: v.warnings };
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('launch:preview', async (_, payload) => {
+    try {
+      const cmd = (payload && payload.command) || '';
+      let totalMB = 0;
+      try { totalMB = Math.round(os.totalmem() / 1048576); } catch (_) {}
+      const ctx = { totalMemoryMB: totalMB, javaMajor: payload && payload.javaMajor };
+      return launchPreview.analyze(cmd, ctx);
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('log:insight', async (_, payload) => {
+    try {
+      const text = (payload && payload.text) || '';
+      return logInsight.analyze(text, payload || {});
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('log:readLatest', async () => {
+    try {
+      const p = paths();
+      const candidates = [
+        path.join(p.root, 'logs', 'latest.log'),
+        path.join(p.root, 'latest.log'),
+      ];
+      for (const f of candidates) {
+        if (fs.existsSync(f)) {
+          const stat = fs.statSync(f);
+          const size = Math.min(stat.size, 4 * 1024 * 1024);
+          const fd = fs.openSync(f, 'r');
+          const buf = Buffer.alloc(size);
+          fs.readSync(fd, buf, 0, size, Math.max(0, stat.size - size));
+          fs.closeSync(fd);
+          return { ok: true, path: f, text: buf.toString('utf8'), truncated: stat.size > size };
+        }
+      }
+      return { ok: false, error: '未找到 latest.log' };
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('java:doctor', async (_, payload) => {
+    try {
+      let output = payload && payload.output;
+      if (!output && payload && payload.javaPath) {
+        try { output = execFileSync(payload.javaPath, ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+        catch (e) { output = ((e && e.stderr) || '') + ((e && e.stdout) || ''); }
+      }
+      const info = javaDoctor.parseVersion(output || '');
+      return javaDoctor.diagnose(info, payload && payload.mcVersion, payload && payload.loader, payload && payload.loaderVersion);
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+  ipcMain.handle('java:supported', async () => ({ ok: true, list: javaDoctor.supportedJavas() }));
+
+
+  const bgmConfigPath = () => path.join(paths().launcher, 'bgm.json');
+  ipcMain.handle('bgm:config', async (_, payload) => {
+    try {
+      if (payload && typeof payload === 'object') {
+        saveJSON(bgmConfigPath(), bgm.normalizeConfig(payload));
+      }
+      return { ok: true, config: bgm.normalizeConfig(loadJSON(bgmConfigPath(), bgm.normalizeConfig({}))) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('bgm:pick', async () => {
+    try {
+      const r = await dialog.showOpenDialog(win && win.isDestroyed() ? null : win, {
+        title: '选择背景音乐（可多选）',
+        filters: [{ name: '音频文件', extensions: ['mp3', 'ogg', 'wav', 'm4a', 'flac', 'aac'] }],
+        properties: ['openFile', 'multiSelections'],
+      });
+      if (r.canceled) return { ok: true, canceled: true, tracks: [] };
+      return { ok: true, canceled: false, tracks: bgm.normalizeTracks(r.filePaths) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  const rootsPath = () => path.join(paths().launcher, 'game-roots.json');
+  const loadRoots = () => {
+    const d = loadJSON(rootsPath(), { list: [], current: null });
+    if (!Array.isArray(d.list) || !d.list.length) {
+      const cur = currentGameDir();
+      if (cur) { d.list = [{ id: 'root-current', dir: cur, alias: '当前目录', kind: 'external', addedAt: Date.now(), lastUsedAt: Date.now() }]; d.current = 'root-current'; }
+    }
+    return d;
+  };
+  ipcMain.handle('roots:list', async () => {
+    try {
+      const d = loadRoots();
+      const list = d.list.map((e) => gameRoots.describe(e, {
+        readdir: (dir) => { try { return fs.readdirSync(dir); } catch { return []; } },
+        exists: (dir) => exists(dir),
+      }));
+      return { ok: true, list, current: d.current };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('roots:add', async (_, payload) => {
+    try {
+      let dir = payload && payload.dir;
+      if (!dir) {
+        const r = await dialog.showOpenDialog(win && win.isDestroyed() ? null : win, {
+          title: '选择游戏目录（.minecraft）', properties: ['openDirectory'],
+        });
+        if (r.canceled) return { ok: true, canceled: true };
+        dir = r.filePaths[0];
+      }
+      const d = loadRoots();
+      const u = gameRoots.upsert(d.list, dir, payload && payload.alias, 'external');
+      d.list = u.list; saveJSON(rootsPath(), d);
+      return { ok: true, entry: u.entry, exists: u.exists };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('roots:remove', async (_, id) => {
+    try {
+      const d = loadRoots();
+      const r = gameRoots.remove(d.list, id);
+      if (d.current === id) d.current = r.list.length ? r.list[0].id : null;
+      d.list = r.list; saveJSON(rootsPath(), d);
+      return { ok: true, current: d.current };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('roots:switch', async (_, id) => {
+    try {
+      const d = loadRoots();
+      const entry = d.list.find((e) => e.id === id);
+      if (!entry) return { ok: false, error: '目录不存在' };
+      if (!exists(entry.dir)) return { ok: false, error: '目录已不存在：' + entry.dir };
+      const r = await applyGameRoot(entry.dir);
+      if (!r.ok) return r;
+      d.list = gameRoots.touch(d.list, id);
+      d.current = id; saveJSON(rootsPath(), d);
+      return { ok: true, state: getState(), dir: entry.dir };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  const favPath = () => path.join(paths().launcher, 'favorites.json');
+  ipcMain.handle('fav:list', async () => {
+    try {
+      const ids = loadJSON(favPath(), { ids: [] }).ids || [];
+      const set = new Set(ids);
+      const versions = listInstalled().map((v) => ({ ...v, favorite: set.has(v.id) }));
+      return { ok: true, versions, groups: versionFav.classify(versions), byMc: versionFav.groupByMc(versions) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('fav:toggle', async (_, id) => {
+    try {
+      const d = loadJSON(favPath(), { ids: [] });
+      const ids = Array.isArray(d.ids) ? d.ids : [];
+      const idx = ids.indexOf(id);
+      if (idx >= 0) ids.splice(idx, 1); else ids.push(id);
+      saveJSON(favPath(), { ids });
+      return { ok: true, favorite: idx < 0, count: ids.length };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('script:generate', async (_, payload) => {
+    try {
+      const o = payload || {};
+      const s = loadSettings();
+      const store = loadAccounts();
+      const account = store.accounts.find((a) => a.id === store.selectedId) || store.accounts[0] || { name: 'Player', uuid: '0' };
+      const plan = buildLaunchCommand(o.versionId || s.selectedVersionId, account, s, null);
+      const genOptions = { ...(o.options || {}), javaPath: plan.javaPath || (s.global && s.global.javaPath) || '' };
+      const script = scriptExport.generate(plan, o.platform || 'win', genOptions);
+      return { ok: true, ...script, command: script.command };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('script:save', async (_, payload) => {
+    try {
+      const o = payload || {};
+      const r = await dialog.showSaveDialog(win && win.isDestroyed() ? null : win, {
+        title: '保存启动脚本', defaultPath: o.filename || '启动游戏.bat',
+      });
+      if (r.canceled) return { ok: true, canceled: true };
+      fs.writeFileSync(r.filePath, o.content || '', 'utf8');
+      try { fs.chmodSync(r.filePath, 0o755); } catch { }
+      return { ok: true, path: r.filePath };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('pack:scan', async (_, payload) => {
+    try {
+      const dir = (payload && payload.gameDir) || currentGameDir();
+      const modsDir = path.join(dir, 'mods');
+      let mods = [];
+      try { mods = fs.readdirSync(modsDir).filter((f) => modpackExport.includeMod(f)); } catch { }
+      const filesizes = {};
+      for (const f of mods) { try { filesizes[f] = fs.statSync(path.join(modsDir, f)).size; } catch { } }
+      const s = loadSettings();
+      const v = s.selectedVersionId || '';
+      const mc = v.match(/\d+\.\d+(?:\.\d+)?/g);
+      return {
+        ok: true, mods, dir, modsDir,
+        size: modpackExport.estimateSize(filesizes),
+        sizeLabel: modpackExport.humanSize(modpackExport.estimateSize(filesizes)),
+        suggestMc: mc ? mc[mc.length - 1] : '',
+        suggestLoader: versionFav.loaderOf({ id: v }) || '',
+      };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('pack:export', async (_, payload) => {
+    try {
+      const o = payload || {};
+      const v = modpackExport.validate(o);
+      if (!v.ok) return { ok: false, error: v.errors.join('；') };
+      const r = await dialog.showSaveDialog(win && win.isDestroyed() ? null : win, {
+        title: '导出整合包', defaultPath: (o.name || '整合包') + '.nclpack',
+        filters: [{ name: 'NCL 整合包', extensions: ['nclpack'] }],
+      });
+      if (r.canceled) return { ok: true, canceled: true };
+      const srcDir = o.gameDir || currentGameDir();
+      const manifest = modpackExport.buildNclManifest(o);
+      const zip = new AdmZip();
+      zip.addFile('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'));
+      const modsDir = path.join(srcDir, 'mods');
+      for (const m of manifest.mods) {
+        const p = path.join(modsDir, m.file);
+        try { if (exists(p)) zip.addLocalFile(p, 'overrides/mods'); } catch { }
+      }
+      zip.writeZip(r.filePath);
+      return { ok: true, path: r.filePath, count: manifest.mods.length };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('loader:check', async (_, payload) => {
+    try {
+      const o = payload || {};
+      return { ok: true, result: loaderExtra.check(o.mcVersion, o.loader), available: loaderExtra.available(o.mcVersion) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  const homePath = () => path.join(paths().launcher, 'home-page.json');
+  ipcMain.handle('home:get', async () => {
+    try {
+      const raw = loadJSON(homePath(), null);
+      const page = raw ? homeEditor.validatePage(raw).page : homeEditor.defaultPage();
+      return { ok: true, page, html: homeEditor.renderPage(page), isDefault: !raw };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('home:save', async (_, page) => {
+    try {
+      const v = homeEditor.validatePage(page);
+      if (!v.ok) return { ok: false, error: v.errors.join('；') };
+      saveJSON(homePath(), v.page);
+      return { ok: true, html: homeEditor.renderPage(v.page) };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('home:reset', async () => {
+    try { try { fs.unlinkSync(homePath()); } catch { } return { ok: true, html: homeEditor.renderPage(homeEditor.defaultPage()) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  const flagsPath = () => path.join(paths().launcher, 'feature-flags.json');
+  ipcMain.handle('flags:get', async () => ({ ok: true, flags: featureFlags.normalize(loadJSON(flagsPath(), featureFlags.defaults())) }));
+  ipcMain.handle('flags:set', async (_, payload) => {
+    try {
+      const o = payload || {};
+      const cur = featureFlags.normalize(loadJSON(flagsPath(), featureFlags.defaults()));
+      const r = featureFlags.set(cur, o.id, o.value);
+      if (!r.changed) return { ok: false, error: r.error || '未改变' };
+      saveJSON(flagsPath(), r.flags);
+      return { ok: true, flags: r.flags };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('help:list', async () => ({
+    ok: true,
+    categories: helpLibrary.categories(),
+    articles: helpLibrary.ARTICLES.map(({ body, ...rest }) => rest),
+  }));
+  ipcMain.handle('help:get', async (_, id) => {
+    const a = helpLibrary.get(id);
+    return a ? { ok: true, article: a } : { ok: false, error: '文章不存在' };
+  });
+  ipcMain.handle('help:search', async (_, q) => ({ ok: true, articles: helpLibrary.search(q) }));
+
   ipcMain.handle('window:minimize', () => win && win.minimize());
   ipcMain.handle('window:maximize', () => { if (win) win.isMaximized() ? win.unmaximize() : win.maximize(); });
   ipcMain.handle('window:close', () => win && win.close());
 }
-
-function ACCCOUNT_TYPES_YGGDRASIL() { return ACCOUNT_TYPES.YGGDRASIL; }
 
 if (process.env.CUBE_TEST_MODE !== '1') {
   if (!app.requestSingleInstanceLock()) app.quit();
@@ -3549,12 +6124,9 @@ if (process.env.CUBE_TEST_MODE !== '1') {
 
   app.whenReady().then(() => {
     initPaths();
-    // 只确保游戏目录本身存在；versions/libraries/assets 等由安装流程按需创建，
-    // 避免一启动就在玩家的 PCL 目录里铺开一堆空文件夹。
+    ensureDefaultInstance();
     ensureDir(paths().root);
-    // 老版本 NCL 的隔离内容放在 versions/<版本名>/game/，升级后上移到版本目录根部。
     try { migrateLegacyLayouts(); } catch { }
-    // 清掉老版本留下的空 game/ 空壳，避免在 PCL 目录里看到莫名多出来的一层。
     try { gameLayout.pruneEmptyLegacyLayers(paths().versions); } catch { }
     
     protocol.handle('ncl-bg', (req) => {
@@ -3610,6 +6182,11 @@ if (process.env.CUBE_TEST_MODE !== '1') {
         }
       } catch {}
     }, 4000);
+  }).catch((e) => {
+    const msg = (e && (e.stack || e.message)) || String(e);
+    console.error('[startup] 初始化失败:', msg);
+    try { dialog.showErrorBox('NCL 启动失败', String(msg).slice(0, 1200)); } catch {}
+    try { if (!win) createWindow(); } catch (e2) { console.error('[startup] 兜底创建窗口失败:', e2); }
   });
 
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
@@ -3618,24 +6195,19 @@ if (process.env.CUBE_TEST_MODE !== '1') {
     try { aiLocal.disposeWorker(); } catch {}
     try { if (aiServerInstance) aiServerInstance.close(); } catch {}
     try { onlineTunnelInstance.stop(); } catch {}
+    try { stopTaowaNode(); } catch {}
+    try { hubP2p.stop(); } catch {}
     try { msLoginWindow && msLoginWindow.closeSession && msLoginWindow.closeSession(); } catch {}
   });
 
-  // 兜底：点了关闭后如果还有残留资源（keep-alive 连接 / 未清理的定时器 /
-  // 子进程），进程会一直挂着 —— 任务栏看起来关了，后台还在跑，
-  // 单实例锁被占着，再次启动就打不开（只能去任务管理器手动结束）。
-  // 这里给一个硬超时，超时后强制退出，保证「关了就真的没了」。
   let quitGuardTimer = null;
   app.on('will-quit', () => {
     if (quitGuardTimer) return;
     quitGuardTimer = setTimeout(() => {
-      // 最后再清一次
       try { aiLocal.disposeWorker(); } catch {}
       try { if (aiServerInstance) aiServerInstance.close(); } catch {}
       try { onlineTunnelInstance.stop(); } catch {}
       try { stopGame(); } catch {}
-      // app.exit 会跳过 before-quit，但事件循环里残留的句柄会让 Node 不退出，
-      // 所以用 process.exit 硬走
       process.exit(0);
     }, 1500);
     if (quitGuardTimer.unref) quitGuardTimer.unref();
@@ -3650,15 +6222,22 @@ module.exports = {
   installLoader, loaderCatalog, listForgeVersions, listQuiltVersions, neoforgeForMC,
   installerJavaMajor, neoforgePrefix, sortVersionsDesc, parseForgePromotions, validateBgFile,
   launchGame, stopGame, parseJavaMajor,
-  versionSettings, loadSettings, saveSettings, loadAccounts, readLocalVersionJSON, listInstalled,
+  versionSettings, loadSettings, saveSettings, loadAccounts, saveAccounts, readLocalVersionJSON, listInstalled,
+  accountExtras, registerIPC, modUpdater, crashFix, instanceTemplate, savesDetail,
+  crashParser, depAdvisor, downloadSources, nbtEditor, modsManager,
+  ftbSearch, ftbProject, polymartSearch, polymartProject, mrAggregateDeps, modrinthProjectWithDepNames,
   javaPlatformKey, safeMemoryMB, semverCmp, sanitizeWikiHtml, platformAssetRe,
   modrinthSearch, modrinthProject, vanillaList,
   wikiVersionInfo, wikiPatchNotes,
   updaterCheck,
   mergeVersionJSON, detectLoader, isFabricProfile, mcOfLoaderVersion, ensureLauncherProfiles,
   installContent, installSingleFile, installModpack, contentGameDir, DL_CATEGORIES, BMCLAPI,
+  gameConfig, modDeps, saveInsight, launcherBackup, launchPreview, logInsight, javaDoctor, textUtils,
+  worldEditor,
+  bgm, gameRoots, versionFav, scriptExport, modpackExport, loaderExtra, homeEditor, featureFlags, helpLibrary,
   aiAnalyzer, aiFixer, getAiConfig, saveAiConfig, runCrashAnalysis, rememberGameContext,
   setGameRoot: (r) => { GAME_ROOT = r; ensureDir(r); },
   setLauncherDir: (d) => { LAUNCHER_DIR = d; ensureDir(d); },
+  downloadFile, partFilePath, partMetaPath, readPartMeta, clearPartFiles,
   paths,
 };

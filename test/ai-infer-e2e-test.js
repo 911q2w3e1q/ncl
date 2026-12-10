@@ -1,11 +1,3 @@
-/* 真实推理回归：用真 tokenizer + 真模型验证长日志不再 position_ids 越界
- *
- * 用法：xvfb-run -a build/electron-dists/linux-x64/electron --no-sandbox test/ai-infer-e2e-test.js
- * 需要：本地已有 SmolLM2-135M 的 q4 权重（AI_MODEL_ROOT 环境变量指定，默认 /tmp/ncl-ai-test）
- *
- * 说明：onnxruntime-web 的 WASM 后端只在浏览器环境可用，
- * transformers.js 的 Node 版不支持 device:'wasm'，因此本测试必须跑在 Electron 里。
- */
 'use strict';
 
 const { app, BrowserWindow, ipcMain } = require('electron');

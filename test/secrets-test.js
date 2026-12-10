@@ -1,12 +1,3 @@
-/* CurseForge API Key 编译期注入测试
- *
- * 覆盖：
- *   - 无 Key 时安全降级（main/secrets.js 不存在，require 抛错）
- *   - 有 Key 时注入生效，且源码/版本库中不含明文 Key
- *   - 用户自填 Key 优先于编译期内置 Key
- *   - CDN 候选链在有 Key 时带 useKey
- *   - 注入器不会把非法格式的 Key 写进产物
- */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
@@ -23,12 +14,11 @@ function t(name, fn) {
   catch (e) { failed++; console.log(`FAIL  ${name}\n      ${e.message}`); }
 }
 
-// 确保测试结束后恢复现场
 const hadSecrets = fs.existsSync(SECRETS);
 const savedSecrets = hadSecrets ? fs.readFileSync(SECRETS) : null;
 function cleanup() {
   if (hadSecrets) fs.writeFileSync(SECRETS, savedSecrets);
-  else { try { if (fs.existsSync(SECRETS)) fs.unlinkSync(SECRETS); } catch { /* 忽略 */ } }
+  else { try { if (fs.existsSync(SECRETS)) fs.unlinkSync(SECRETS); } catch {  } }
 }
 
 console.log('=== 注入器自身 ===');
@@ -114,14 +104,14 @@ t('生成的 secrets.js 是合法 JS 且可被 require', () => {
     const s = require(SECRETS);
     assert.strictEqual(s.CURSEFORGE_API_KEY, '$2a$10$testkeytestkeytestkeytestkeytestkey12');
   } finally {
-    try { delete require.cache[require.resolve(SECRETS)]; } catch { /* 忽略 */ }
+    try { delete require.cache[require.resolve(SECRETS)]; } catch {  }
     cleanup();
   }
 });
 
 console.log('=== 运行期解析 ===');
 t('无 secrets.js 时安全降级，内置 Key 为空串', () => {
-  cleanup(); // 确保没有 secrets.js
+  cleanup(); 
   delete require.cache[require.resolve(path.join(ROOT, 'main', 'curseforge.js'))];
   const cf = require(path.join(ROOT, 'main', 'curseforge.js'));
   assert.strictEqual(cf.CF_BUILTIN_API_KEY, '', '无 secrets.js 时内置 Key 应为空');
@@ -140,7 +130,7 @@ t('有 secrets.js 时内置 Key 生效', () => {
     assert.strictEqual(cf.resolveApiKey(''), '$2a$10$builtinbuiltinbuiltinbuiltinbuiltinbuil',
       '用户没填时应回落到内置 Key');
   } finally {
-    try { delete require.cache[require.resolve(SECRETS)]; } catch { /* 忽略 */ }
+    try { delete require.cache[require.resolve(SECRETS)]; } catch {  }
     delete require.cache[require.resolve(path.join(ROOT, 'main', 'curseforge.js'))];
     cleanup();
   }
@@ -155,7 +145,7 @@ t('用户自填 Key 优先于内置 Key', () => {
     const cf = require(path.join(ROOT, 'main', 'curseforge.js'));
     assert.strictEqual(cf.resolveApiKey('USERKEY'), 'USERKEY', '用户自填应优先');
   } finally {
-    try { delete require.cache[require.resolve(SECRETS)]; } catch { /* 忽略 */ }
+    try { delete require.cache[require.resolve(SECRETS)]; } catch {  }
     delete require.cache[require.resolve(path.join(ROOT, 'main', 'curseforge.js'))];
     cleanup();
   }
@@ -174,7 +164,7 @@ t('有 Key 时 CDN 候选链标记 useKey', () => {
     assert.ok(mirror, '应保留 MCIM 兜底');
     assert.strictEqual(mirror.useKey, false, '镜像不需要带 Key');
   } finally {
-    try { delete require.cache[require.resolve(SECRETS)]; } catch { /* 忽略 */ }
+    try { delete require.cache[require.resolve(SECRETS)]; } catch {  }
     delete require.cache[require.resolve(path.join(ROOT, 'main', 'curseforge.js'))];
     cleanup();
   }
@@ -196,7 +186,6 @@ t('版本库中不含 main/secrets.js（未提交）', () => {
 
 t('源码中不含明文 Key 常量', () => {
   const src = fs.readFileSync(path.join(ROOT, 'main', 'curseforge.js'), 'utf8');
-  // 只允许出现变量名，不允许出现形如 $2a$10$... 的字面量
   assert.ok(!/\$2[aby]\$\d{2}\$/.test(src), 'curseforge.js 中出现了疑似明文 Key');
   const main = fs.readFileSync(path.join(ROOT, 'main', 'main.js'), 'utf8');
   assert.ok(!/\$2[aby]\$\d{2}\$/.test(main), 'main.js 中出现了疑似明文 Key');

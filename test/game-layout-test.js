@@ -1,4 +1,3 @@
-/* 游戏目录布局测试：与 PCL / 官方启动器同构的布局解析 + 老布局迁移 */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
@@ -16,13 +15,11 @@ function t(name, fn) {
   catch (e) { failed++; console.log(`FAIL  ${name}\n      ${e.message}`); }
 }
 
-// 搭建一个临时游戏根目录
 function mkRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ncl-layout-'));
   fs.mkdirSync(path.join(root, 'versions'), { recursive: true });
   return root;
 }
-// 在 versions/<id> 下创建文件（files 用相对路径）
 function mkVersion(root, id, files = []) {
   const base = path.join(root, 'versions', id);
   fs.mkdirSync(base, { recursive: true });
@@ -49,10 +46,10 @@ t('标记在根目录内部 → 识别为 PCL 目录', () => {
   assert.strictEqual(detectLayout(root), 'pcl');
 });
 t('标记与 .minecraft 平级（PCL 官方布局）→ 识别为 PCL 目录', () => {
-  const base = mkRoot();                       // 模拟 PCL2/.minecraft
+  const base = mkRoot();                       
   const minecraft = path.join(base, '.minecraft');
   fs.mkdirSync(minecraft, { recursive: true });
-  fs.mkdirSync(path.join(base, 'PCL'));        // 与 .minecraft 同级
+  fs.mkdirSync(path.join(base, 'PCL'));        
   assert.strictEqual(isPclDirectory(minecraft), true);
   assert.strictEqual(detectLayout(minecraft), 'pcl');
 });
@@ -165,7 +162,6 @@ console.log('\n=== 边界：根目录残留空目录（PCL 常见）===');
 t('根目录有空的 mods/saves 残留 → 仍按版本隔离布局解析', () => {
   const root = mkRoot();
   mkVersion(root, '1.20.1', ['mods/jei.jar', 'saves/世界/level.dat']);
-  // PCL 常在游戏根目录留下空的 mods/ saves/ 目录，不能因此误判成「根目录有内容」
   fs.mkdirSync(path.join(root, 'mods'));
   fs.mkdirSync(path.join(root, 'saves'));
   fs.mkdirSync(path.join(root, 'assets'));
@@ -193,8 +189,6 @@ console.log('\n=== 真实 PCL2 目录结构（标记与 .minecraft 平级）==='
 t('PCL 根目录有非空 options.txt（真实情况）→ 仍按版本目录解析', () => {
   const root = mkRoot();
   mkVersion(root, '1.20.1', ['mods/jei.jar', 'saves/世界/level.dat']);
-  // PCL / 官方启动器的游戏根目录永远带一个非空的全局 options.txt，
-  // 它只是默认设置，绝不能据此判定「玩家没开隔离」。
   fs.writeFileSync(path.join(root, 'options.txt'), 'lang:zh_cn\nfov:0.5\n');
   const got = resolve(root, '1.20.1', false);
   assert.strictEqual(got, path.join(root, 'versions', '1.20.1'), '被根目录 options.txt 误导');
@@ -220,7 +214,7 @@ t('game/ 里有文件则保留', () => {
 });
 t('PCL2 官方布局：识别为 PCL 且未开隔离也能读到模组与存档', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ncl-pcl2-'));
-  fs.mkdirSync(path.join(base, 'PCL'));           // 标记与 .minecraft 平级
+  fs.mkdirSync(path.join(base, 'PCL'));           
   fs.writeFileSync(path.join(base, 'PCL2.exe'), '');
   const mc = path.join(base, '.minecraft');
   const vdir = path.join(mc, 'versions', '1.20.1-forge');

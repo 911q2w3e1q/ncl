@@ -1,4 +1,3 @@
-/* 自动进服端到端测试：复现「加入一次后每次启动都自动进服」的原始 bug */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
@@ -13,7 +12,6 @@ function t(name, fn) {
   catch (e) { failed++; console.log(`FAIL  ${name}\n      ${e.message}`); }
 }
 
-// 模拟主进程的 versionSettings：global 覆盖前，perVersion 覆盖后
 function versionSettings(settings, versionId) {
   const s = settings || {};
   return { ...(s.global || {}), ...((s.perVersion || {})[versionId] || {}) };
@@ -21,14 +19,12 @@ function versionSettings(settings, versionId) {
 
 console.log('=== 场景复现：加入一次后不该再自动进服 ===');
 t('原始 bug：加入把地址写进 perVersion，之后每次启动都自动进服', () => {
-  // 旧行为：joinServer 落盘
   const settings = {
     global: { serverAddress: '' },
     perVersion: { '1.20.1': { memory: 4096 } },
   };
   settings.perVersion['1.20.1'] = { ...settings.perVersion['1.20.1'], serverAddress: 'serveousercontent.com:23308' };
 
-  // 之后普通启动（无一次性参数）就会读到这个残留地址 → 自动进服 → 隧道已关 → 找不到主机
   const vs = versionSettings(settings, '1.20.1');
   const injected = resolveServerAddress(vs, undefined);
   assert.strictEqual(injected, 'serveousercontent.com:23308', '复现失败：旧行为没注入地址');
@@ -52,16 +48,13 @@ t('修复后：一次性加入只影响本次启动，下一次正常启动不�
     global: { serverAddress: '' },
     perVersion: { '1.20.1': { memory: 4096 } },
   };
-  // 本次：joinServer 传入一次性地址
   const vs = versionSettings(settings, '1.20.1');
   const thisLaunch = resolveServerAddress(vs, 'serveousercontent.com:23308');
   assert.strictEqual(thisLaunch, 'serveousercontent.com:23308', '本次启动未注入地址');
 
-  // 关键：一次性参数没有写回 settings
   assert.strictEqual(settings.perVersion['1.20.1'].serverAddress, undefined, '一次性地址被写进了设置');
   assert.strictEqual(settings.global.serverAddress, '', '一次性地址被写进了全局设置');
 
-  // 下次普通启动
   const nextLaunch = resolveServerAddress(versionSettings(settings, '1.20.1'), undefined);
   assert.strictEqual(nextLaunch, '', '下次启动仍会注入地址');
 });
@@ -84,9 +77,7 @@ t('版本级残留会盖掉全局值——这正是「设置里明明是空的�
     global: { serverAddress: '' },
     perVersion: { '1.20.1': { serverAddress: 'stale.example.com:25565' } },
   };
-  // 界面只显示 global → 空
   assert.strictEqual(settings.global.serverAddress, '');
-  // 实际生效却是版本级残留
   assert.strictEqual(resolveServerAddress(versionSettings(settings, '1.20.1'), undefined), 'stale.example.com:25565');
 });
 

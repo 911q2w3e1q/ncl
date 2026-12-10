@@ -1,4 +1,3 @@
-/* 联机启动与游戏语言测试：quickPlay 参数 / 版本自适应 / options.txt 语言键 */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');

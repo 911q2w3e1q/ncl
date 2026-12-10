@@ -1,0 +1,274 @@
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+function ensureDir(dir) { if (dir) { try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {} } }
+
+function sha1File(p) {
+  return new Promise((resolve, reject) => {
+    const h = require('crypto').createHash('sha1');
+    const s = fs.createReadStream(p);
+    s.on('data', (d) => h.update(d));
+    s.on('end', () => resolve(h.digest('hex')));
+    s.on('error', reject);
+  });
+}
+
+function autoPlan(total, sourceCount, cpuCount) {
+  const cpus = cpuCount || (os.cpus() || []).length || 4;
+  let threads = clamp(cpus * 2, 4, 16);
+  threads = Math.max(threads, Math.min(sourceCount * 2, 16));
+  if (total < 1024 * 1024) threads = 1;                       
+  else if (total < 4 * 1024 * 1024) threads = clamp(threads, 2, 4);
+  let chunk = Math.floor(total / Math.max(1, threads) / 4);    
+  chunk = clamp(chunk, 256 * 1024, 8 * 1024 * 1024);
+  chunk = Math.max(chunk, 64 * 1024);
+  const chunks = Math.max(1, Math.ceil(total / chunk));
+  threads = Math.min(threads, chunks);
+  return { threads, chunk, chunks };
+}
+
+function defaultFetch(url, opts) { return fetch(url, opts); }
+
+async function doFetch(src, url, opts) {
+  const fn = typeof src.fetchImpl === 'function' ? src.fetchImpl : defaultFetch;
+  if (typeof src.proxyFetch === 'function') return src.proxyFetch(url, opts);
+  return fn(url, opts);
+}
+
+async function probeSource(src, timeoutMs) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs || 5000);
+  const probeBytes = 64 * 1024;
+  try {
+    const t0 = Date.now();
+    const res = await doFetch(src, src.url, {
+      headers: { ...(src.headers || {}), Range: `bytes=0-${probeBytes - 1}` },
+      signal: ac.signal,
+      redirect: 'follow',
+    });
+    const status = res.status;
+    const cr = res.headers.get('content-range') || '';
+    const cl = res.headers.get('content-length') || '';
+    let total = 0;
+    let supportsRange = false;
+    if (status === 206) {
+      supportsRange = true;
+      const m = /\/(\d+)/.exec(cr);
+      if (m) total = parseInt(m[1], 10);
+    } else if (status === 200 && cl) {
+      total = parseInt(cl, 10);
+    }
+    let got = 0;
+    if (res.body && res.body.getReader) {
+      const reader = res.body.getReader();
+      while (got < probeBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        got += value.length;
+      }
+      try { await reader.cancel(); } catch (_) {}
+    }
+    const ms = Math.max(1, Date.now() - t0);
+    return {
+      ...src,
+      supportsRange,
+      total: total || 0,
+      latency: ms,
+      speed: got / (ms / 1000),
+      ok: status >= 200 && status < 400,
+    };
+  } catch (e) {
+    return { ...src, supportsRange: false, total: 0, latency: 1e9, speed: 0, ok: false, error: e && e.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function pickSource(weights, rand) {
+  const rnd = typeof rand === 'function' ? rand : Math.random;
+  let sum = 0;
+  const w = weights.map((x) => Math.max(1, Number(x) || 0));
+  for (const x of w) sum += x;
+  let r = rnd() * sum;
+  for (let i = 0; i < w.length; i++) {
+    r -= w[i];
+    if (r <= 0) return i;
+  }
+  return w.length - 1;
+}
+
+async function streamDownload(src, dest, opts) {
+  const { onProgress, sha1, retries = 3, timeout = 120000 } = opts || {};
+  ensureDir(path.dirname(dest));
+  let lastErr = null;
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    let timer = null;
+    try {
+      const ac = new AbortController();
+      timer = setTimeout(() => ac.abort(), timeout);
+      const res = await doFetch(src, src.url, { headers: src.headers || {}, signal: ac.signal, redirect: 'follow' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const total = Number(res.headers.get('content-length') || 0);
+      const tmp = dest + '.part';
+      const ws = fs.createWriteStream(tmp);
+      const { Readable } = require('stream');
+      const body = Readable.fromWeb(res.body);
+      let loaded = 0;
+      let lastTick = Date.now();
+      let lastLoaded = 0;
+      await new Promise((resolve, reject) => {
+        body.on('data', (chunk) => {
+          loaded += chunk.length;
+          const now = Date.now();
+          if (onProgress && now - lastTick >= 200) {
+            const speed = (loaded - lastLoaded) / ((now - lastTick) / 1000);
+            lastTick = now; lastLoaded = loaded;
+            onProgress({ loaded, total, speed, percent: total ? Math.min(100, Math.round(loaded / total * 100)) : 0, file: path.basename(dest) });
+          }
+        });
+        body.on('error', reject);
+        ws.on('error', reject);
+        ws.on('finish', resolve);
+        body.pipe(ws);
+      });
+      if (sha1) {
+        const got = await sha1File(tmp);
+        if (String(got).toLowerCase() !== String(sha1).toLowerCase()) {
+          try { fs.unlinkSync(tmp); } catch (_) {}
+          throw new Error('SHA1 校验失败 ' + path.basename(dest));
+        }
+      }
+      fs.renameSync(tmp, dest);
+      return dest;
+    } catch (e) {
+      lastErr = e;
+      try { if (fs.existsSync(dest + '.part')) fs.unlinkSync(dest + '.part'); } catch (_) {}
+      if (attempt < retries) await new Promise((r) => setTimeout(r, 600 * attempt));
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  throw new Error(`下载失败 -> ${(lastErr && lastErr.message) || '未知错误'}`);
+}
+
+async function fastDownload(sources, dest, opts = {}) {
+  const {
+    onProgress, sha1, retries = 3, timeout = 60000,
+    threads: threadOverride = 0, cpuCount = 0, rand,
+  } = opts;
+  const list = (sources || []).filter((s) => s && s.url);
+  if (!list.length) throw new Error('没有可用的下载地址');
+  ensureDir(path.dirname(dest));
+
+  const probed = await Promise.all(list.map((s) => probeSource(s, Math.min(timeout, 5000))));
+  const usable = probed.filter((p) => p.ok && p.total > 0);
+  if (!usable.length) throw new Error('所有下载源均不可用');
+  const total = usable[0].total;
+
+  const rangeSources = usable.filter((p) => p.supportsRange);
+  if (!rangeSources.length) {
+    const best = usable.slice().sort((a, b) => b.speed - a.speed)[0];
+    return streamDownload(best, dest, { onProgress, sha1, retries, timeout });
+  }
+
+  const plan = autoPlan(total, rangeSources.length, cpuCount);
+  const threads = threadOverride > 0 ? Math.min(threadOverride, plan.chunks) : plan.threads;
+  const chunk = plan.chunk;
+  const chunkCount = plan.chunks;
+  const speeds = rangeSources.map((p) => Math.max(1024, p.speed || 1024)); 
+  const tmp = dest + '.part';
+  const fh = await fs.promises.open(tmp, 'w+');
+  await fh.truncate(total);
+
+  let nextIdx = 0;
+  let completedBytes = 0;
+  let lastTick = Date.now();
+  let tickBytes = 0;
+  let failed = false;
+  let firstErr = null;
+
+  function report(force) {
+    if (!onProgress) return;
+    const now = Date.now();
+    if (force || now - lastTick >= 200) {
+      const speed = tickBytes / Math.max(0.001, (now - lastTick) / 1000);
+      lastTick = now; tickBytes = 0;
+      onProgress({
+        loaded: completedBytes,
+        total,
+        speed,
+        percent: total ? Math.min(100, Math.round(completedBytes / total * 100)) : 0,
+        file: path.basename(dest),
+      });
+    }
+  }
+
+  async function worker() {
+    while (nextIdx < chunkCount && !failed) {
+      const idx = nextIdx++;
+      const start = idx * chunk;
+      const end = Math.min(total - 1, start + chunk - 1);
+      const need = end - start + 1;
+      let done = false;
+      for (let attempt = 0; attempt < retries && !done && !failed; attempt++) {
+        const si = pickSource(speeds, rand);
+        const src = rangeSources[si];
+        let timer = null;
+        try {
+          const ac = new AbortController();
+          timer = setTimeout(() => ac.abort(), timeout);
+          const t0 = Date.now();
+          const res = await doFetch(src, src.url, {
+            headers: { ...(src.headers || {}), Range: `bytes=${start}-${end}` },
+            signal: ac.signal,
+            redirect: 'follow',
+          });
+          if (res.status !== 206) throw new Error('源不支持分片 (HTTP ' + res.status + ')');
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length !== need) throw new Error(`分片长度不符 ${buf.length}/${need}`);
+          await fh.write(buf, 0, buf.length, start);
+          const ms = Math.max(1, Date.now() - t0);
+          const inst = buf.length / (ms / 1000);
+          speeds[si] = speeds[si] * 0.6 + inst * 0.4; 
+          completedBytes += need;
+          tickBytes += need;
+          done = true;
+          report(false);
+        } catch (e) {
+          speeds[si] = speeds[si] * 0.4; 
+          if (attempt === retries - 1) { failed = true; firstErr = e; }
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+    }
+  }
+
+  try {
+    await Promise.all(Array.from({ length: Math.min(threads, chunkCount) }, worker));
+  } finally {
+    await fh.close().catch(() => {});
+  }
+
+  if (failed) {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw new Error('分片下载失败：' + ((firstErr && firstErr.message) || '未知错误'));
+  }
+  report(true);
+
+  if (sha1) {
+    const got = await sha1File(tmp);
+    if (String(got).toLowerCase() !== String(sha1).toLowerCase()) {
+      try { fs.unlinkSync(tmp); } catch (_) {}
+      throw new Error('SHA1 校验失败 ' + path.basename(dest));
+    }
+  }
+  fs.renameSync(tmp, dest);
+  return dest;
+}
+
+module.exports = { fastDownload, autoPlan, probeSource, pickSource, streamDownload, sha1File };

@@ -1,15 +1,3 @@
-#!/usr/bin/env node
-/* 预置 Electron 运行时
- *
- * Electron 42 起不再在 npm install 阶段下载二进制，改为首次 require 时按需下载。
- * 在网络受限或 GitHub 直连不通的环境下，require('electron') 会直接抛错，
- * 导致所有 Node 侧测试无法运行。
- *
- * 本脚本从镜像源下载对应平台的运行时并解压到 node_modules/electron/dist，
- * 同时写好 path.txt 与 version 标记，使 require('electron') 直接命中本地文件。
- *
- * 用法：node tools/setup-electron.js [--platform=linux] [--arch=x64]
- */
 'use strict';
 
 const fs = require('fs');

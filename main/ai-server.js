@@ -35,7 +35,17 @@ function cors(res, req) {
 function safeJoin(base, parts) {
   const root = path.resolve(base);
   const target = path.resolve(root, ...parts.filter(Boolean));
-  if (target !== root && !target.startsWith(root + path.sep)) return null;
+  const within = (child, parent) => {
+    const c = process.platform === 'win32' ? child.toLowerCase() : child;
+    const p = process.platform === 'win32' ? parent.toLowerCase() : parent;
+    return c === p || c.startsWith(p + path.sep);
+  };
+  if (!within(target, root)) return null;
+  let realRoot = root;
+  let realTarget = target;
+  try { realRoot = fs.realpathSync(root); } catch {}
+  try { realTarget = fs.realpathSync(target); } catch {}
+  if (!within(realTarget, realRoot)) return null;
   return target;
 }
 
@@ -50,8 +60,6 @@ function mimeOf(file) {
 }
 
 function startModelServer(launcherDir) {
-  // 追踪所有已建立的连接：server.close() 不会结束 keep-alive 连接，
-  // 不销毁它们的话事件循环会一直挂着，进程退不出去
   const sockets = new Set();
   const server = http.createServer((req, res) => {
     cors(res, req);
@@ -70,8 +78,8 @@ function startModelServer(launcherDir) {
     if (segs[0] === 'model') {
       const repo = segs.slice(1, 3).join('/');
       const rel = segs.slice(3).join('/');
-      if (!repo || !rel) { res.writeHead(404); res.end('Not Found'); return; }
-      file = safeJoin(aiModels.modelDir(launcherDir, repo), rel.split('/'));
+      if (!repo || !rel || !aiModels.isKnownRepo(repo)) { res.writeHead(404); res.end('Not Found'); return; }
+      file = safeJoin(aiModels.modelsRoot(launcherDir), [...repo.split('/'), ...rel.split('/')]);
     } else if (segs[0] === 'ort') {
       
       file = safeJoin(aiRuntimeDir(), ['ort', ...segs.slice(1)]);
@@ -132,10 +140,6 @@ function startModelServer(launcherDir) {
         port,
         baseUrl: `http://127.0.0.1:${port}/`,
         close() {
-          // server.close() 只停止接受新连接，**不会**结束已建立的 keep-alive 连接，
-          // 那些 socket 会让事件循环一直挂着 → 启动器点了关闭后进程不退出，
-          // 单实例锁被占着，再次启动就开不起来。
-          // 必须显式追踪并销毁所有连接。
           try {
             server.close();
           } catch {}

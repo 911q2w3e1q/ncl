@@ -1,10 +1,3 @@
-#!/usr/bin/env node
-/* NCL 打包脚本（Electron 网页内核版）
- *
- * 用法：
- *   node tools/build-electron.js --platform=win32 --arch=x64 --out=release
- *   node tools/build-electron.js --platform=linux --arch=x64 --out=release
- */
 'use strict';
 
 const fs = require('fs');
@@ -70,7 +63,9 @@ function du(dir) {
 function electronDist() {
   const version = require(path.join(ROOT, 'node_modules', 'electron', 'package.json')).version;
   const external = path.join(ROOT, 'build', 'electron-dists', `${PLATFORM}-${ARCH}`);
-  const externalBin = path.join(external, IS_WIN ? 'electron.exe' : 'electron');
+  const externalBin = IS_MAC
+    ? path.join(external, 'Electron.app', 'Contents', 'MacOS', 'electron')
+    : path.join(external, IS_WIN ? 'electron.exe' : 'electron');
   const marker = path.join(external, '.electron-version');
 
   if (fs.existsSync(externalBin)) {
@@ -112,8 +107,18 @@ const APP_INCLUDE = [
   'package.json',
 ];
 
+function bundleResources(stageDir) {
+  if (IS_MAC) {
+    const bundle = path.join(stageDir, BUNDLE_NAME);
+    const raw = path.join(stageDir, 'Electron.app');
+    const base = fs.existsSync(bundle) ? bundle : (fs.existsSync(raw) ? raw : bundle);
+    return path.join(base, 'Contents', 'Resources');
+  }
+  return path.join(stageDir, 'resources');
+}
+
 function stageApp(stageDir) {
-  const appDir = path.join(stageDir, 'resources', 'app');
+  const appDir = path.join(bundleResources(stageDir), 'app');
   ensureDir(appDir);
   for (const item of APP_INCLUDE) {
     const src = path.join(ROOT, item);
@@ -136,8 +141,8 @@ function stageApp(stageDir) {
 
 function packAsar(stageDir, enable) {
   if (!enable) return null;
-  const appDir = path.join(stageDir, 'resources', 'app');
-  const asarOut = path.join(stageDir, 'resources', 'app.asar');
+  const appDir = path.join(bundleResources(stageDir), 'app');
+  const asarOut = path.join(bundleResources(stageDir), 'app.asar');
   if (!fs.existsSync(appDir)) return null;
   const asarBin = path.join(ROOT, 'node_modules', '@electron', 'asar', 'bin', 'asar.mjs');
   try {
@@ -153,8 +158,6 @@ function packAsar(stageDir, enable) {
   }
 }
 
-/* 注意：v1.6.0–v1.7.0 裁剪掉了 SwiftShader/Vulkan/D3D12 编译链，导致 Windows
- * 双击启动后进程存活但窗口全黑。v1.8.0 起不再裁剪运行时，包大可接受。 */
 const JUNK_FILES = [];
 
 const KEEP_LOCALES = null;
@@ -270,8 +273,6 @@ function main() {
   copyDir(dist, stageDir);
 
   console.log(`[2/6] 准备应用代码…`);
-  // 编译期注入 CurseForge API Key（若设置了 NCL_CURSEFORGE_API_KEY）
-  // 生成的 main/secrets.js 会被 stageApp 一起拷进产物；未设置 Key 时该文件不存在。
   const secrets = require('./inject-secrets.js');
   const secretRes = secrets.injectSecrets(secrets.readKey());
   console.log(secretRes.injected
@@ -287,8 +288,16 @@ function main() {
   ensureAiRuntime();
   const aiSrc = path.join(ROOT, 'ai');
   if (fs.existsSync(aiSrc)) {
-    copyDir(aiSrc, path.join(stageDir, 'resources', 'ai'));
+    copyDir(aiSrc, path.join(bundleResources(stageDir), 'ai'));
     console.log('      AI 运行时 → resources/ai/');
+  }
+
+  const etSrc = path.join(ROOT, 'easytier', IS_WIN ? 'win32' : IS_MAC ? 'darwin' : 'linux');
+  if (fs.existsSync(etSrc)) {
+    copyDir(etSrc, path.join(bundleResources(stageDir), 'easytier'));
+    console.log('      EasyTier 组件 → resources/easytier/');
+  } else {
+    console.log('      未找到 easytier/' + (IS_WIN ? 'win32' : IS_MAC ? 'darwin' : 'linux') + '/，陶瓦联机组件未随包分发');
   }
 
   console.log(`[4/6] 瘦身…`);
@@ -329,9 +338,18 @@ function main() {
       const src = path.join(engineDir, 'NCL.exe');
       const dst = path.join(stageDir, 'NCL.exe');
       if (fs.existsSync(src)) {
+        for (const name of fs.readdirSync(engineDir)) {
+          const from = path.join(engineDir, name);
+          const to = path.join(stageDir, name);
+          if (name === 'NCL.exe') continue;
+          if (fs.existsSync(to)) { try { fs.rmSync(to, { recursive: true, force: true }); } catch {} }
+          fs.renameSync(from, to);
+        }
         fs.renameSync(src, dst);
-        fs.rmSync(engineDir, { recursive: true, force: true });
-        console.log('      未能编译启动壳，退化为顶层 NCL.exe（Electron 本体）');
+        try { fs.rmSync(engineDir, { recursive: true, force: true }); } catch {}
+        const appRes = path.join(stageDir, 'resources', 'app');
+        if (!fs.existsSync(appRes)) throw new Error('降级打包缺少 resources/app，产物无法启动');
+        console.log('      未能编译启动壳，已将完整运行时上移到顶层（NCL.exe + resources/app 同层）');
       }
     }
   } else if (!IS_MAC) {
@@ -355,6 +373,8 @@ function main() {
 
   
   if (IS_MAC) {
+    const dfltMac = path.join(bundleResources(stageDir), 'default_app.asar');
+    if (fs.existsSync(dfltMac)) fs.unlinkSync(dfltMac);
     const appBundle = path.join(stageDir, 'Electron.app');
     if (fs.existsSync(appBundle)) {
       
@@ -390,7 +410,6 @@ function main() {
   for (const [name, s] of removed) console.log(`  - ${name}  ${(s / 1048576).toFixed(2)} MB`);
   console.log('\n下一步：压缩成 zip/tar.gz 并上传 Release');
 
-  // 打包前最后一道检查：产物里若带了内置 Key，提示这属于「内嵌密钥的公开分发」
   const secretsInOut = path.join(outPath, 'engine', 'resources', 'app', 'main', 'secrets.js');
   if (fs.existsSync(secretsInOut)) {
     console.log('\n⚠️  本次产物包含内置 CurseForge API Key（main/secrets.js）。');

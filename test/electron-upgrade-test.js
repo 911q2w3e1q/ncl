@@ -1,11 +1,3 @@
-/* Electron 内核升级兼容测试
- *
- * 核查点：
- *  - package.json 声明的 Electron 版本
- *  - 已安装 Electron 版本与声明一致
- *  - Electron 44 破坏性变更影响面（clipboard / protocol.handle / 沙箱 preload）
- *  - 未使用已移除的 API
- */
 'use strict';
 
 process.env.CUBE_TEST_MODE = '1';

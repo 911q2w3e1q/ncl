@@ -123,6 +123,7 @@ function applyActions(opts) {
   }
 
   const cloned = JSON.parse(JSON.stringify(settings));
+  const writtenFiles = [];
 
   for (const action of actions) {
     try {
@@ -136,7 +137,10 @@ function applyActions(opts) {
           throw new Error(`文件内容过大（上限 ${MAX_WRITE_BYTES / 1024}KB）`);
         }
         
-        if (fs.existsSync(full) && backupDir) {
+        const existed = fs.existsSync(full);
+        let original = null;
+        if (existed) {
+          try { original = fs.readFileSync(full); } catch {}
           const rel = path.relative(gameDir, full).replace(/[\\/]/g, '_');
           try {
             fs.copyFileSync(full, path.join(backupDir, `${rel}-${Date.now()}${BACKUP_SUFFIX}`));
@@ -144,6 +148,7 @@ function applyActions(opts) {
         }
         fs.mkdirSync(path.dirname(full), { recursive: true });
         fs.writeFileSync(full, content, 'utf8');
+        writtenFiles.push({ full, existed, original });
         applied.push({ action, description: action.description || `写入文件 ${action.target}` });
         continue;
       }
@@ -158,6 +163,12 @@ function applyActions(opts) {
     try {
       save(cloned);
     } catch (e) {
+      for (const f of writtenFiles) {
+        try {
+          if (f.existed && f.original) fs.writeFileSync(f.full, f.original);
+          else if (!f.existed && fs.existsSync(f.full)) fs.unlinkSync(f.full);
+        } catch {}
+      }
       failed.push({ action: null, error: `保存设置失败：${e.message}` });
       return { ok: false, applied: [], failed, backupPath };
     }

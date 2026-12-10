@@ -1,6 +1,3 @@
-/* 联机页 UI 测试
- *
- * 用法：xvfb-run -a node_modules/.bin/electron --no-sandbox test/online-ui-test.js */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');

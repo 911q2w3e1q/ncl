@@ -1,4 +1,3 @@
-/* 本地 AI 端到端测试 */
 'use strict';
 
 const { app } = require('electron');

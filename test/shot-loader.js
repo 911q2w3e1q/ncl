@@ -1,4 +1,3 @@
-/* 加载器弹窗截图 */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');

@@ -1,6 +1,3 @@
-/* 加载器弹窗交互测试：点不同版本 → 弹窗标题是否跟着变
- *
- * 用法：xvfb-run -a node_modules/.bin/electron --no-sandbox test/loader-picker-test.js */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');

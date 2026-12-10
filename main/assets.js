@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const RESOURCE_HOST = 'https://resources.download.minecraft.net';
-const MIRROR_HOST = 'https://resources.download.minecraft.net';
+const MIRROR_HOST = 'https://bmclapi2.bangbang93.com/assets';
 
 function exists(p) {
   try { return fs.existsSync(p); } catch { return false; }
@@ -143,7 +143,13 @@ async function repair(paths_, versionJSON, code, onProgress) {
     try { ok = exists(p) && fs.statSync(p).size > 0; } catch { ok = false; }
     if (!ok) targets.push({ name, hash: obj.hash, size: obj.size || 0 });
   }
-  if (!targets.length) return { ok: true, downloaded: 0, files: [], targetInstalled: true };
+  if (!targets.length) {
+    let ti = false;
+    if (wantEntry) {
+      try { ti = exists(objectPath(paths_, wantEntry.hash)) && fs.statSync(objectPath(paths_, wantEntry.hash)).size > 0; } catch { ti = false; }
+    }
+    return { ok: true, downloaded: 0, files: [], targetInstalled: ti };
+  }
 
   let done = 0;
   for (const t of targets) {

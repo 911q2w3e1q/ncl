@@ -1,4 +1,3 @@
-/* Fabric API 安装测试 */
 'use strict';
 
 const assert = require('assert');

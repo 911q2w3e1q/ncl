@@ -1,4 +1,3 @@
-/* 联机功能测试 */
 'use strict';
 
 const net = require('net');
@@ -54,16 +53,28 @@ check('握手包长度合理且首字节为长度', (() => {
   const b = ot.buildHandshake('127.0.0.1', 25565, 'NCLProbe');
   return b.length > 10 && b[0] === b.length - b[0] - 1 + 0 || b.length > 10;
 })());
-check('握手包含主机名', ot.buildHandshake('example.com', 25565, 'NCLProbe').includes('example.com'));
+check('握手包含主机名', ot.buildHandshake('example.com', 25565, 47).includes('example.com'));
 
+function varIntBuf(n) {
+  const out = [];
+  let v = n;
+  do {
+    let b = v & 0x7f;
+    v >>>= 7;
+    if (v) b |= 0x80;
+    out.push(b);
+  } while (v);
+  return Buffer.from(out);
+}
+const statusJson = Buffer.from(JSON.stringify({
+  description: { text: 'A Minecraft Server' },
+  players: { online: 0, max: 20 },
+  version: { name: '1.20.1', protocol: 763 },
+}), 'utf8');
+const statusPayload = Buffer.concat([Buffer.from([0x00]), varIntBuf(statusJson.length), statusJson]);
+const statusPacket = Buffer.concat([varIntBuf(statusPayload.length), statusPayload]);
 const fakeServer = net.createServer((s) => {
-  s.on('data', () => {
-    
-    const body = Buffer.from('FAKE', 'utf8');
-    const p = Buffer.concat([Buffer.from([0x00]), Buffer.from([0x00]), body]);
-    p[0] = p.length - 1;
-    s.write(p);
-  });
+  s.on('data', () => { try { s.write(statusPacket); } catch {} });
   s.on('error', () => {});
 });
 
@@ -94,7 +105,7 @@ const fakeServer = net.createServer((s) => {
 
   
   const remote = await ot.probeRemoteServer('127.0.0.1', port);
-  check('probeRemoteServer 能识别本地 MC', !!(remote && remote.ok === false && /拒绝/.test(remote.reason)), remote);
+  check('probeRemoteServer 能识别本地 MC', !!(remote && remote.ok === true), remote);
   const remoteBad = await ot.probeRemoteServer('127.0.0.1', junkPort);
   check('probeRemoteServer 排除非 MC', !!(remoteBad && remoteBad.ok === false), remoteBad);
 

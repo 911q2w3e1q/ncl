@@ -1,6 +1,6 @@
 # NCL — Nexus Craft Launcher
 
-一个自玩的 Minecraft Java 版启动器。当前版本聚焦**「开始游戏」主链路**：账户 → 选版本 → 版本设置 → 一键启动，外加完整的**下载中心**（Modrinth / CurseForge / 镜像站三来源，六大内容分类）、**启动器设置**、**Wiki 整合页**与 **AI 报错分析**（崩溃自动分析原因 + 一键修复）。
+一个自玩的 Minecraft Java 版启动器。当前版本聚焦**「开始游戏」主链路**：账户 → 选版本 → 版本设置 → 一键启动，外加完整的**下载中心**（Modrinth / CurseForge / CF 镜像站 / 镜像站四来源，六大内容分类）、**启动器设置**、**Wiki 整合页**与 **AI 报错分析**（崩溃自动分析原因 + 一键修复）。
 
 **游戏目录与 PCL / 官方启动器完全同构**（v1.11.0 起）：版本隔离 = `versions/<版本名>/`，`mods` / `config` / `saves` / `options.txt` 直接同层，没有额外的 `game` 子层。把游戏目录指向 PCL 的 `.minecraft` 即可直接接着玩，存档、模组、服务器列表都是同一份。
 
@@ -45,14 +45,14 @@
   - 启动链路加固：进程拉起失败（如 Java 异常退出）立即在界面报错，不再「点了没反应」；连点有并发锁；内存上限按系统实际内存自动封顶（至少给系统留 512MB）
 - **下载中心**（顶部导航「下载」）
   - 六个分类：原版游戏 / Mod / 整合包 / 数据包 / 资源包 / 光影包
-  - 三来源：Modrinth（免费免 Key）+ **CurseForge（免费免 Key，经 MCIM 镜像加速）** + 镜像站（BMCLAPI，加速原版下载）
+  - 四来源：Modrinth（免费免 Key）+ **CurseForge 官方**（直连官方接口，实时全量）+ **CF 镜像站**（MCIM 公益镜像，免 Key）+ 镜像站（BMCLAPI，加速原版下载）
   - 搜索 + MC 版本 / 加载器筛选；悬停列表项即在右侧灰色面板显示介绍、最新 / 最老版本、支持的 MC 版本范围
   - 一键安装：Mod / 资源包 / 光影包 / 数据包装入当前版本游戏目录（尊重版本隔离）；Modrinth 整合包自动解析 `modrinth.index.json`、装基础版本与 Fabric、下载全部文件并解压 overrides；原版分类支持镜像站加速
   - **CurseForge 接入**（v1.11.4）：切到 CurseForge 来源即可搜到 Modrinth 没有的内容
-    - 走国内公益镜像 `mod.mcimirror.top`（MCIM），**不需要任何 API Key**，也不受 CurseForge 官方接口在国内访问超时的影响
+    - **来源已分开**（v1.11.8）：「CurseForge」直连官方接口（实时全量，用内置或自填 Key）；「CF 镜像站」独立走国内公益镜像 `mod.mcimirror.top`（MCIM），**不需要任何 API Key**，也不受官方接口国内访问超时的影响。两条路各走各的，不再混在一起
     - **下载多源回退**：文件实际下载按「源站 CDN 直连 → 备用 CDN 域 → MCIM 镜像」逐个尝试，任一环成功即止，并做 SHA1 校验。三环实测均 200 且哈希一致，单个源挂掉不会导致下载全线断
-    - Modrinth / CurseForge 双源均免 Key；如需在镜像失效时回退官方接口，可在「设置 → CurseForge API Key」填入自备 Key
-    - **Key 编译期注入**（v1.11.6）：支持把自备 Key 通过环境变量 `NCL_CURSEFORGE_API_KEY` 注入构建产物，源码仓库中不含任何明文 Key（`.gitignore` 忽略 `main/secrets.js`）。未设置时行为与现在完全一致 —— 免 Key 走镜像，功能不降级。详见 `docs/curseforge-api-key-内置指南.md`
+    - Modrinth 与 CF 镜像站均免 Key；CurseForge 官方来源需要 Key，可在「设置 → CurseForge API Key」填入自备 Key
+    - **Key 编译期注入**（v1.11.6）：支持把自备 Key 通过环境变量 `NCL_CURSEFORGE_API_KEY` 注入构建产物，源码仓库中不含任何明文 Key（`.gitignore` 忽略 `main/secrets.js`）。未设置时官方来源会明确提示需要 Key，切到「CF 镜像站」即可继续用。详见 `docs/curseforge-api-key-内置指南.md`
     - **自动补前置依赖**：CurseForge 模组普遍带 Required 依赖，安装时一并递归下载（去重 + 限深 4 层，避免循环依赖），不用再手动一个个装
     - **CurseForge 整合包**：解析 `manifest.json`，装基础版本与 Fabric 加载器、下载全部文件、解压 overrides
     - 已知的平台限制：部分作者在 CurseForge 上开启了「禁止第三方启动器下载」，这类内容任何启动器都拿不到，只能浏览器下载后用「导入本地文件」装入
@@ -89,21 +89,23 @@
   - **两个穿透提供方**：serveo（免注册、用系统自带 ssh、零下载，默认）/ ngrok（需免费 authtoken，带宽不限、更稳定）
   - Minecraft 用的是原始 TCP 协议，Cloudflare 快速隧道等 HTTP 型隧道**连不上**——因此内置的是支持裸 TCP 直通的方案
 
-## 下载（v1.8.0）
+## 下载（v1.0.24）
 
-[GitHub Releases](https://github.com/911q2w3e1q/ncl/releases) 目前只保留两个可用版本：
+[GitHub Releases](https://github.com/911q2w3e1q/ncl/releases) 提供全部历史版本，最新为 v1.0.24：
 
 | 平台 | 包 | 用法 |
 | --- | --- | --- |
-| **Windows 10/11（Electron 版，最新版）** | **`NCL-1.8.0-win64.zip`**（131 MB） | **解压后双击顶层 `NCL.exe`（与 `engine` 文件夹保持在一起）** |
-| Windows 7 SP1 / 8 / 10 / 11（.NET 版，低内存） | `NCL-1.5.0-win64-dotnet.zip`（0.5 MB） | 解压后双击 `NCL.exe`，仅 3 个文件，内存占用约为 Electron 版的 1/5 |
-| Windows 10/11（Electron 版，旧版） | `NCL-1.5.0-win64.zip`（128 MB） | 解压后双击 `engine\NCL.exe` |
-| Linux x64 | `NCL-1.5.0-linux-x64.tar.gz` | 解压后执行 `./NCL.sh` |
-| macOS Apple Silicon | `NCL-1.5.0-macos-arm64.zip` | 解压后右键 → 打开 `NCL.app`（未签名，首次需右键绕过 Gatekeeper） |
-| macOS Intel | `NCL-1.5.0-macos-x64.zip` | 同上 |
+| **Windows 10/11（Electron 版，最新版）** | **`NCL-V1.0.24-win64.zip`** | **解压后双击顶层 `NCL.exe`（与 `engine` 文件夹保持在一起）** |
 
-> **v1.0.0 – v1.7.0 的 Release 已全部删除**：v1.6.0 – v1.7.0 存在「双击黑屏」严重回归，
-> v1.0.0 – v1.4.0 功能已被 v1.8.0 完全覆盖。请直接使用 v1.8.0。
+> 所有历史 Release 与 tag 均保留，可按需回退。源码包 `NCL-V1.0.24-source.zip` 同步提供。
+
+**v1.0.24 的变化**：修复 v1.0.21~v1.0.23 审查报告指出的 7 项问题——整合包 Fabric API 装到实例目录（原误装全局/旧目录，导致整合包启动缺前置崩溃）、STATUS 探测加 JSON 有效性校验并删除 0x01 pong 误判、quickPlay 全模式（含 realms/path）在联机地址下均跳过、建房/加入失败原因不再被"节点已退出"覆盖、launchGame 补启动锁归属守卫杜绝双开、切回陶瓦模式恢复日志定时器、`_discardSocket` 先拒绝剩余请求再销毁。新增 9 项回归测试（A/B 验证可拦截旧 bug），全部通过。
+
+**v1.0.23 的变化**：修复陶瓦联机审查报告指出的 11 项问题——其中 1 项致命（`SERVER_HOSTNAME_PREFIX` 未导出导致房主主机名变成 `NaN`、陶瓦联机全程不可用）；并修复请求超时后迟到响应串包、心跳 socket 泄漏、房主/房客并发互相 kill、wrapperCommand 启动失败、版本设置端口覆盖联机地址、节点退出后 UI 假死、停止后飞行请求改回"已连接"、失败不刷新状态、切标准模式不停轮询、停止后状态残留。新增 7 项回归测试（含 A/B 验证可拦截旧 bug），全部通过。
+
+**v1.0.22 的变化**：新增**「陶瓦联机兼容」**模式——基于 EasyTier P2P 组网 + Scaffolding 跨启动器协议，可与 HMCL / PCL CE / FCL 的陶瓦联机互通。可选房主（建房、发布房间码、对局域网开放后由联机中心返回 MC 端口）或房客（输入房间码、发现联机中心虚拟 IP、一键启动游戏直连）。EasyTier 组件随包分发，也支持自定义组件目录。Scaffolding 单元测试 18 项 + 端到端 5 项 + EasyTier 解析 7 项 + UI 冒烟 7 项全部通过。
+
+**v1.0.21 的变化**：修复一份 Bug 审查报告指出的 7 项问题——联机探测按 Minecraft 官方 STATUS 协议重写（可解析真实服务器 motd/在线人数）、防止 joinServer 误释放他人启动锁、Fabric API 装到正确版本目录、联机页版本列表竞态、设置页状态同步回退、AI 面板本地模式显示、settings.json 缺字段防护。25 项单元测试全部通过。
 
 **v1.8.0 的变化：修复「双击黑屏」**。v1.6.0 – v1.7.0 双击运行后进程存活但窗口全黑，根因是打包时的「激进瘦身」把 GPU 回退文件（`vk_swiftshader.dll` / `vulkan-1.dll` / `dxcompiler.dll` / `dxil.dll`）删干净了，在显卡驱动不支持 D3D12/Vulkan 的 Windows 机器上 GPU 进程必然初始化失败且无软件回退。本版**完全取消裁剪**、运行时恢复到 v1.5.0 的完整形态（locales 55 个语言包全留），打包结构也回退成「顶层 89KB 启动壳 + `engine/` 完整运行时」，另加一道保险：GPU 进程连续崩溃 3 次会自动用软件渲染重启。体积因此从 ~105 MB 涨回 ~131 MB —— 这 26 MB 正是让窗口不再全黑的文件。
 
@@ -199,7 +201,7 @@ NCL/
 ## 下载页布局（按设计草图）
 
 - **粉色分类页签**（顶部一行）：原版游戏 / Mod / 整合包 / 数据包 / 资源包 / 光影包
-- **工具栏**：来源切换（Modrinth / CurseForge / 镜像站）+ 蓝色搜索框 + MC 版本 / 加载器筛选 + 导入本地文件
+- **工具栏**：来源切换（Modrinth / CurseForge / CF 镜像站 / 镜像站）+ 蓝色搜索框 + MC 版本 / 加载器筛选 + 导入本地文件
 - **主体**：左侧黄色内容列表（图标、名称、简介、下载量），右侧灰色悬停详情面板
   （介绍、最新 / 最老版本、支持 MC 版本范围、加载器、版本列表、安装按钮）
 

@@ -1,13 +1,3 @@
-/* 回归测试：点关闭后进程必须真正退出，不能留残留进程占着单实例锁
- *
- * 背景（v1.10.6 修复）：
- *   ai-worker 是一个**隐藏窗口**，它还活着 → app.on('window-all-closed') 不触发
- *   → app.quit() 从没被调用 → before-quit / will-quit 的清理全都没跑
- *   → HTTP server 的 keep-alive 连接 + worker 渲染进程让进程永远挂着
- *   → 任务栏看起来关了，后台还在跑；单实例锁被占着，再次启动直接 app.quit()
- *   → 用户表现为「再次打开就打不开，得去任务管理器手动结束进程」
- *
- * 用法：xvfb-run -a node_modules/.bin/electron --no-sandbox test/quit-cleanup-test.js */
 'use strict';
 
 const fs = require('fs');
@@ -26,7 +16,6 @@ function check(name, cond, extra) {
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
 
-// 记录退出事件时序
 const events = [];
 for (const ev of ['before-quit', 'will-quit', 'quit', 'window-all-closed']) {
   app.on(ev, () => events.push(ev));
@@ -42,7 +31,6 @@ process.on('exit', (code) => {
 app.whenReady().then(async () => {
   await sleep(1500);
 
-  // 模拟真实启动器：加载主进程的核心模块（不加载 UI，只测 IPC 与资源）
   const mainSrc = fs.readFileSync(path.join(ROOT, 'main', 'main.js'), 'utf8');
   const aiServerSrc = fs.readFileSync(path.join(ROOT, 'main', 'ai-server.js'), 'utf8');
   const aiLocalSrc = fs.readFileSync(path.join(ROOT, 'main', 'ai-local.js'), 'utf8');
@@ -71,8 +59,6 @@ app.whenReady().then(async () => {
 
   console.log('\n【运行时断言：ai-server 的 close 必须让进程能退出】');
 
-  // 实测：起一个和 ai-server 一样的 HTTP server，建立 keep-alive 连接后 close，
-  // 验证事件循环能空下来（用 unref 的定时器判断）
   const http = require('http');
   const sockets = new Set();
   const server = http.createServer((req, res) => { res.end('{}'); });
@@ -93,14 +79,12 @@ app.whenReady().then(async () => {
   });
   check('已建立 keep-alive 连接', sockets.size > 0, sockets.size);
 
-  // 模拟修复后的 close()
   server.close();
   for (const sock of sockets) { try { sock.destroy(); } catch {} }
   sockets.clear();
 
-  // 事件循环是否空下来了：用 setImmediate + 一个不 unref 的短定时器探测
   const drained = await new Promise((resolve) => {
-    const t = setTimeout(() => resolve(false), 800);   // 不 unref
+    const t = setTimeout(() => resolve(false), 800);   
     setImmediate(() => { clearTimeout(t); resolve(true); });
   });
   check('close 后事件循环不再被 socket 占住', drained);

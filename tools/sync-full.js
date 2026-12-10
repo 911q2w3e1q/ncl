@@ -1,8 +1,3 @@
-#!/usr/bin/env node
-/* 全量同步文件到 GitHub（Git Data API）
- *
- * 用法：node tools/sync-full.js <分支> <文件...>
- */
 'use strict';
 
 const { execFileSync } = require('child_process');

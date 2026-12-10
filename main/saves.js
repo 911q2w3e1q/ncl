@@ -47,9 +47,6 @@ function parseNbt(buf) {
       case 10: {
         const obj = {};
         for (;;) {
-          // NBT 规范：compound 的每个 entry 都是 **type(1) 在前、name 在后**：
-          //   type(1) + name(2+n) + payload
-          // 根节点循环（下方）也用同样的顺序，二者必须一致。
           const tt = u8();
           if (tt === 0) break;
           const name = rdStr();
@@ -62,9 +59,6 @@ function parseNbt(buf) {
       default: throw new Error('未知 NBT 类型 ' + type);
     }
   };
-  // 根节点本身就是一个 TAG_Compound：type(0x0a) + name + payload。
-  // 这里**就地**解析根 compound 的 payload（按 type→name 顺序逐条目读），
-  // 而不是再调一次 readPayload(10) —— 那样会多读一个 type 字节导致整体错位。
   const rootType = u8();
   if (rootType !== 10) return null;
   const rootName = rdStr();
@@ -100,7 +94,7 @@ function worldInfo(dir) {
   if (!info.hasLevelDat) { info.corrupted = true; return info; }
   const nbt = readGzipNbt(levelDat);
   if (!nbt || !nbt.data) { info.corrupted = true; return info; }
-  const d = nbt.data;
+  const d = (nbt.data.Data && typeof nbt.data.Data === 'object') ? nbt.data.Data : nbt.data;
   info.levelName = String(d.LevelName || '');
   info.hardcore = !!(d.hardcore === 1 || d.hardcore === true
     || (d.difficulty_settings && (d.difficulty_settings.hardcore === 1 || d.difficulty_settings.hardcore === true)));
@@ -140,14 +134,6 @@ function copyDir(src, dest) {
   }
 }
 
-/**
- * 游戏目录里除存档外、还值得一起搬过来的东西。
- *
- * servers.dat —— Minecraft 的多人游戏服务器列表（1.20+ 起都是这个格式，
- * 26.3 客户端反编译确认：ServerList 用 Path.resolve("servers.dat") 读取，
- * 根节点是名为 "servers" 的列表）。
- * 不搬它的话，换游戏目录 / 从别的启动器导入后，游戏里的服务器列表就是空的。
- */
 const EXTRA_GAME_FILES = [
   { file: 'servers.dat', label: '多人游戏服务器列表' },
   { file: 'options.txt', label: '游戏选项（含语言设置）' },
@@ -169,7 +155,6 @@ function importWorlds(srcGameDir, destGameDir, names) {
     try { copyDir(s, d); imported.push(n); } catch (e) { skipped.push(n + '（' + (e.message || e) + '）'); }
   }
 
-  // 顺手把服务器列表等游戏目录级文件一起搬过来（已存在则不覆盖）
   const extras = [];
   for (const { file, label } of EXTRA_GAME_FILES) {
     const s = path.join(srcGameDir, file);
@@ -187,7 +172,6 @@ function importWorlds(srcGameDir, destGameDir, names) {
   return { imported, skipped, extras };
 }
 
-/** 读取服务器列表（servers.dat 是 NBT 格式，这里只取地址与名称做展示） */
 function listServers(gameDir) {
   const file = path.join(gameDir, 'servers.dat');
   if (!exists(file)) return { exists: false, servers: [] };

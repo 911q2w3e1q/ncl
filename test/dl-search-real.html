@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Microsoft YaHei","PingFang SC",sans-serif; background:#0d1117; color:#e6e6ef; }
+  .topbar { display:flex; gap:8px; padding:12px 16px; align-items:center; border-bottom:1px solid #21262d; }
+  .src-btn { background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:6px 12px; font-size:13px; }
+  .src-btn.active { background:#1f6feb; color:#fff; border-color:#1f6feb; }
+  .search { flex:1; background:#0d1117; border:1px solid #30363d; color:#e6e6ef; border-radius:6px; padding:8px 12px; font-size:14px; }
+  .filter { background:#21262d; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:6px 12px; font-size:13px; }
+  .note { padding:4px 16px; color:#8b949e; font-size:12px; }
+  .count { padding:8px 16px; color:#8b949e; font-size:13px; }
+  .list { padding:8px 16px 24px; }
+  .dl-item { display:flex; gap:12px; align-items:center; padding:10px; border-radius:8px; }
+  .dl-item:hover { background:#161b22; }
+  .dl-item-icon { width:44px; height:44px; border-radius:6px; flex:0 0 auto; background:#21262d; object-fit:cover; display:flex; align-items:center; justify-content:center; font-weight:700; color:#8b949e; }
+  .dl-item-main { flex:1; min-width:0; }
+  .dl-item-title { font-size:14px; font-weight:600; }
+  .dl-item-sub { font-size:12px; color:#8b949e; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dl-item-dl { font-size:12px; color:#8b949e; white-space:nowrap; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <button class="src-btn">Modrinth</button>
+    <button class="src-btn active">CurseForge</button>
+    <button class="src-btn">CF 镜像站</button>
+    <button class="src-btn">镜像站</button>
+    <input class="search" id="q" value="sodium" readonly />
+    <button class="filter">全部版本 ▾</button>
+    <button class="filter">全部加载器 ▾</button>
+  </div>
+  <div class="note" id="note">CurseForge：直连官方接口，实时全量内容</div>
+  <div class="count" id="count">加载中…</div>
+  <div class="list" id="list"></div>
+  <script>
+    const list = document.getElementById('list');
+    const count = document.getElementById('count');
+    (async () => {
+      try {
+        if (!window.__cf) { count.textContent = '错误：window.__cf 未暴露'; return; }
+        const res = await window.__cf.search('sodium');
+        const items = (res.items || []).slice(0, 12);
+        count.textContent = '模组 · 共 ' + (res.total || items.length) + ' 个结果（本页展示前 12 条，source=' + (res.source || '') + '）';
+        let pending = items.length;
+        const done = () => { if (--pending <= 0 && window.__cf && window.__cf.ready) window.__cf.ready(); };
+        for (const it of items) {
+          const row = document.createElement('div'); row.className = 'dl-item';
+          const label = (it.title || '?').trim().charAt(0).toUpperCase();
+          if (it.icon) {
+            const ic = document.createElement('img');
+            ic.className = 'dl-item-icon';
+            ic.onload = done;
+            ic.onerror = function () { const d = document.createElement('div'); d.className = 'dl-item-icon'; d.textContent = label; this.replaceWith(d); done(); };
+            ic.src = it.icon;
+            row.appendChild(ic);
+          } else {
+            const d = document.createElement('div'); d.className = 'dl-item-icon'; d.textContent = label;
+            row.appendChild(d); done();
+          }
+          const main = document.createElement('div'); main.className = 'dl-item-main';
+          const t = document.createElement('div'); t.className = 'dl-item-title'; t.textContent = it.title || '';
+          const s = document.createElement('div'); s.className = 'dl-item-sub'; s.textContent = it.summary || '';
+          main.appendChild(t); main.appendChild(s);
+          const dl = document.createElement('div'); dl.className = 'dl-item-dl'; dl.textContent = (it.downloads || 0).toLocaleString() + ' 下载';
+          row.appendChild(main); row.appendChild(dl);
+          list.appendChild(row);
+        }
+        if (items.length === 0 && window.__cf && window.__cf.ready) window.__cf.ready();
+      } catch (e) {
+        count.textContent = '搜索出错：' + (e && e.message ? e.message : e);
+      }
+    })();
+  </script>
+</body>
+</html>

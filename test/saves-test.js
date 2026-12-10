@@ -1,4 +1,3 @@
-/* 存档管理与语言资源测试：NBT 解析 / 极限模式识别 / 导入 / 语言文件检测 */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
@@ -202,17 +201,15 @@ t('语言资源：objectPath 按 hash 前两位分目录', () => {
   assert.strictEqual(assets.objectPath(p, hash), path.join('/tmp/objects', 'ab', hash));
 });
 
-// ---- 多人游戏服务器列表（servers.dat） ----
-// 标准 NBT：根 compound → TAG_List(name="servers", 元素类型=compound) → 各 compound 元素直接是字段
 function makeServersDat(list) {
   const items = list.map((s) => Buffer.concat([
     named(8, 'name', str(s.name || '')),
     named(8, 'ip', str(s.address || '')),
     named(1, 'hidden', byte(s.hidden ? 1 : 0)),
-    Buffer.from([0]), // compound 结束
+    Buffer.from([0]), 
   ]));
   const listTag = Buffer.concat([
-    Buffer.from([10]), // 元素类型 = compound
+    Buffer.from([10]), 
     i32(items.length),
     ...items,
   ]);
@@ -265,7 +262,6 @@ t('importWorlds：目标已存在 servers.dat 时不覆盖', () => {
   const dest = path.join(tmp, 'dest-game2');
   fs.writeFileSync(path.join(dest, 'servers.dat'), makeServersDat([{ name: '已存在的', address: 'keep.me' }]));
   const res = saves.importWorlds(src, dest, ['hmcl-w']);
-  // 不重复导入同名存档
   assert.strictEqual(res.imported.length, 0);
 });
 

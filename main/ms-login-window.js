@@ -207,7 +207,7 @@ async function openEmbeddedLogin({ email, password, parent, onStatus }) {
     if (session.done) return;
     ticks += 1;
     try {
-      const state1 = await win.webContents.executeJavaScript(detectPageState());
+      const state1 = await win.webContents.executeJavaScript('(' + detectPageState.toString() + ')()');
       if (state1 === 'MFA') { finish(new Error('MFA')); return; }
       if (state1 === 'NO_ACCOUNT') { finish(new Error('NO_ACCOUNT')); return; }
       if (state1 === 'BAD_PASSWORD') { finish(new Error('BAD_PASSWORD')); return; }
@@ -229,7 +229,6 @@ async function openEmbeddedLogin({ email, password, parent, onStatus }) {
     if (ticks >= 60) finish(new Error('登录超时，请重试或改用设备码授权'));
   };
   session.timer = setInterval(fill, 700);
-  // unref：登录窗口关闭后这个定时器不能挡住进程退出
   if (session.timer.unref) session.timer.unref();
   fill();
 

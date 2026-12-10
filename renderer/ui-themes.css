@@ -1,0 +1,108 @@
+#ui-cursor-light{position:fixed;left:0;top:0;width:900px;height:900px;margin-left:-450px;margin-top:-450px;border-radius:50%;pointer-events:none;z-index:99999;opacity:0;transform:translate3d(-2000px,-2000px,0);will-change:transform;background:radial-gradient(circle,rgba(0,0,0,.10) 0,rgba(0,0,0,.055) 62px,rgba(255,255,255,0) 112px,rgba(255,255,255,.10) 205px,rgba(255,255,255,.055) 340px,rgba(255,255,255,0) 450px);transition:opacity .25s}
+body.ui-light-on #ui-cursor-light{opacity:1}
+.ui-theme-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;width:100%}
+.ui-theme-opt{border:1px solid var(--border);background:#fff;border-radius:11px;padding:9px 8px 8px;cursor:pointer;transition:.15s;text-align:center;color:var(--muted)}
+.ui-theme-opt:hover{border-color:var(--accent);color:var(--accent)}
+.ui-theme-opt.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-tint)}
+.ui-theme-opt .uic{height:44px;border-radius:7px;border:1px solid var(--border);margin-bottom:7px;display:flex;overflow:hidden;background:var(--hover)}
+.ui-theme-opt .uic i{display:block;background:#fff}
+.ui-theme-opt[data-ui="classic"] .uic i:nth-child(1){width:100%;height:100%;background:linear-gradient(180deg,var(--accent) 24%,#fff 24%)}
+.ui-theme-opt[data-ui="shadow"] .uic i:nth-child(1){width:100%;height:100%;background:linear-gradient(180deg,var(--accent) 24%,#fff 24%);box-shadow:inset 0 -6px 10px rgba(37,99,235,.16)}
+.ui-theme-opt[data-ui="hero"] .uic{align-items:center;justify-content:center;flex-direction:column;background:var(--purple-tint)}
+.ui-theme-opt[data-ui="hero"] .uic i{width:52%;height:8px;border-radius:3px;background:var(--purple);margin:3px 0}
+.ui-theme-opt[data-ui="sidebar"] .uic i:nth-child(1){width:26%;height:100%;background:var(--accent)}
+.ui-theme-opt[data-ui="sidebar"] .uic i:nth-child(2){flex:1;height:100%;background:repeating-linear-gradient(180deg,#fff 0,#fff 9px,var(--border) 9px,var(--border) 10px)}
+.ui-theme-opt[data-ui="workbench"] .uic i:nth-child(1){width:24%;height:100%;background:repeating-linear-gradient(180deg,#fff 0,#fff 9px,var(--border) 9px,var(--border) 10px)}
+.ui-theme-opt[data-ui="workbench"] .uic i:nth-child(2){flex:1;height:100%;background:var(--purple-tint)}
+.ui-theme-opt[data-ui="workbench"] .uic i:nth-child(3){width:24%;height:100%;background:#fff}
+.ui-theme-opt[data-ui="dashboard"] .uic{display:grid;grid-template-columns:repeat(2,1fr);grid-template-rows:repeat(2,1fr);gap:2px;padding:3px}
+.ui-theme-opt[data-ui="dashboard"] .uic i{border-radius:3px;border:1px solid var(--border)}
+.ui-theme-opt b{display:block;font-size:12px;font-weight:800;color:var(--ink);margin-bottom:1px}
+.ui-theme-opt span{display:block;font-size:10px;color:var(--muted)}
+
+body.ui-shaded .btn,body.ui-shaded .btn-ghost,body.ui-shaded .btn-launch,body.ui-shaded .instance-btn,body.ui-shaded .tool-entry{transition:box-shadow .16s,transform .16s}
+body.ui-shaded .btn{border-radius:10px;box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 2px 4px rgba(16,24,40,.10),0 7px 16px rgba(37,99,235,.26);transform:translateY(-2px)}
+body.ui-shaded .btn:hover:not(:disabled){transform:translateY(-3px);box-shadow:inset 0 1px 0 rgba(255,255,255,.30),0 4px 8px rgba(16,24,40,.12),0 11px 24px rgba(37,99,235,.34)}
+body.ui-shaded .btn:active:not(:disabled){transform:translateY(0);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 1px 2px rgba(16,24,40,.10)}
+body.ui-shaded .btn-launch{border-radius:14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.32),0 3px 6px rgba(16,24,40,.12),0 12px 26px rgba(37,99,235,.32);transform:translateY(-3px)}
+body.ui-shaded .btn-launch:hover:not(:disabled){transform:translateY(-4px);box-shadow:inset 0 1px 0 rgba(255,255,255,.34),0 5px 10px rgba(16,24,40,.14),0 16px 34px rgba(37,99,235,.40)}
+body.ui-shaded .btn-launch:active:not(:disabled){transform:translateY(0);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 1px 2px rgba(16,24,40,.10)}
+body.ui-shaded .btn-ghost{border-radius:10px;box-shadow:0 2px 4px rgba(16,24,40,.05),0 6px 14px rgba(16,24,40,.07);transform:translateY(-1px)}
+body.ui-shaded .btn-ghost:hover{transform:translateY(-2px);box-shadow:0 3px 6px rgba(16,24,40,.07),0 9px 18px rgba(16,24,40,.10)}
+body.ui-shaded .btn-ghost:active{transform:translateY(0);box-shadow:0 1px 2px rgba(16,24,40,.08)}
+body.ui-shaded .instance-btn{box-shadow:0 1px 3px rgba(16,24,40,.06),0 5px 12px rgba(16,24,40,.08)}
+body.ui-shaded .card{box-shadow:0 2px 5px rgba(16,24,40,.06),0 12px 28px rgba(16,24,40,.10)}
+
+body[data-ui="hero"] #page-game .game-grid,body[data-ui="hero"] #page-game .game-left,body[data-ui="hero"] #page-game .game-right,body[data-ui="hero"] #page-game .game-bottom{display:contents}
+body[data-ui="hero"] #page-game .game-grid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:minmax(200px,0.8fr) auto minmax(260px,2fr) auto;grid-template-areas:"launch launch" "vset vset" "acct ver" "log log";gap:14px;height:100%}
+body[data-ui="hero"] #page-game .spacer{display:none}
+body[data-ui="hero"] #page-game .launch-area{grid-area:launch;width:100%;height:100%;min-height:230px;align-items:center;justify-content:center;gap:16px;border-radius:20px;border:1px solid var(--purple-tint-border);background:radial-gradient(700px circle at 85% 15%,rgba(236,72,153,.10),transparent 55%),linear-gradient(135deg,var(--purple-tint),#fdf2f8);position:relative;overflow:hidden}
+body[data-ui="hero"] #page-game .launch-area::before{content:"NCL 启动器";font-size:42px;font-weight:900;letter-spacing:6px;color:var(--purple-deep);text-shadow:0 1px 0 #fff}
+body[data-ui="hero"] #page-game .launch-area::after{content:"让每一分钟都用在游戏里 · 版本 / 模组 / 联机 一站绑定";font-size:12.5px;color:var(--muted);margin-top:-8px}
+body[data-ui="hero"] #page-game #btn-launch{min-width:230px;height:52px;font-size:16px}
+body[data-ui="hero"] #page-game .launch-hint{order:3}
+body[data-ui="hero"] #page-game .card-vsettings{grid-area:vset}
+body[data-ui="hero"] #page-game .card-account{grid-area:acct}
+body[data-ui="hero"] #page-game .card-version{grid-area:ver}
+body[data-ui="hero"] #page-game .card-log{grid-area:log}
+
+body[data-ui="sidebar"]{flex-direction:row}
+body[data-ui="sidebar"] #topbar{width:212px;height:100vh;flex:none;flex-direction:column;align-items:stretch;gap:0;padding:0 0 14px}
+body[data-ui="sidebar"] #topbar .brand{height:62px;display:flex;align-items:center;padding:0 20px;margin:0}
+body[data-ui="sidebar"] #topbar .nav-list{flex-direction:column;height:auto;align-items:stretch;gap:3px;padding:6px 11px;flex:1}
+body[data-ui="sidebar"] #topbar .nav-item{height:42px;border-radius:9px;padding:0 13px}
+body[data-ui="sidebar"] #topbar .nav-item.active{background:rgba(255,255,255,.18)}
+body[data-ui="sidebar"] #topbar .nav-item.active::after{display:none}
+body[data-ui="sidebar"] #topbar .nav-item+.nav-item{border-left:0}
+body[data-ui="sidebar"] #topbar .tb-buttons{margin-left:0;height:40px;justify-content:center}
+body[data-ui="sidebar"] #topbar .tb-btn{width:44px}
+body[data-ui="sidebar"] #main{flex:1;min-width:0}
+body[data-ui="sidebar"] #page-game .game-grid{grid-template-columns:minmax(0,1fr) 340px}
+
+body[data-ui="workbench"] #page-game .game-grid,body[data-ui="workbench"] #page-game .game-left,body[data-ui="workbench"] #page-game .game-right,body[data-ui="workbench"] #page-game .game-bottom{display:contents}
+body[data-ui="workbench"] #page-game .game-grid{display:grid;grid-template-columns:250px minmax(0,1fr) 280px;grid-template-rows:minmax(0,1fr) auto auto;grid-template-areas:"ver launch acct" "vset vset vset" "log log log";gap:14px;height:100%}
+body[data-ui="workbench"] #page-game .spacer{display:none}
+body[data-ui="workbench"] #page-game .card-version{grid-area:ver}
+body[data-ui="workbench"] #page-game .card-account{grid-area:acct}
+body[data-ui="workbench"] #page-game .card-vsettings{grid-area:vset}
+body[data-ui="workbench"] #page-game .card-log{grid-area:log}
+body[data-ui="workbench"] #page-game .launch-area{grid-area:launch;width:100%;height:100%;min-height:280px;align-items:center;justify-content:center;gap:14px;border-radius:20px;border:1px solid var(--purple-tint-border);background:radial-gradient(600px circle at 50% 20%,rgba(236,72,153,.10),transparent 60%),linear-gradient(135deg,var(--purple-tint),#fdf2f8);position:relative;overflow:hidden}
+body[data-ui="workbench"] #page-game .launch-area::before{content:"READY TO PLAY";font-size:11px;font-weight:800;letter-spacing:4px;color:var(--pink-deep)}
+body[data-ui="workbench"] #page-game .launch-area::after{content:"当前版本 · 一键启动";font-size:12px;color:var(--muted);margin-top:-6px}
+body[data-ui="workbench"] #page-game #btn-launch{min-width:220px;height:52px;font-size:16px;margin-top:6px}
+body[data-ui="workbench"] #page-game .launch-hint{order:3}
+
+body[data-ui="dashboard"] #page-game .game-grid,body[data-ui="dashboard"] #page-game .game-left,body[data-ui="dashboard"] #page-game .game-right,body[data-ui="dashboard"] #page-game .game-bottom{display:contents}
+body[data-ui="dashboard"] #page-game .game-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"launch launch launch" "acct ver vset" "log log log";gap:14px;height:100%}
+body[data-ui="dashboard"] #page-game .spacer{display:none}
+body[data-ui="dashboard"] #page-game .launch-area{grid-area:launch;width:100%;height:78px;flex-direction:row;align-items:center;justify-content:space-between;gap:14px;padding:0 22px;border-radius:16px;border:1px solid var(--pink-tint-border);background:linear-gradient(100deg,var(--pink-tint),var(--purple-tint))}
+body[data-ui="dashboard"] #page-game .launch-area::before{content:"下午好，准备出发吧";font-size:18px;font-weight:900;color:var(--pink-deep)}
+body[data-ui="dashboard"] #page-game .launch-area::after{content:"当前实例已就绪 · 一切顺畅";font-size:11.5px;color:var(--muted);margin-right:auto}
+body[data-ui="dashboard"] #page-game #btn-launch{width:auto;min-width:150px;height:44px;font-size:14px;order:3}
+body[data-ui="dashboard"] #page-game .launch-hint{display:none}
+body[data-ui="dashboard"] #page-game .card-account{grid-area:acct}
+body[data-ui="dashboard"] #page-game .card-version{grid-area:ver}
+body[data-ui="dashboard"] #page-game .card-vsettings{grid-area:vset;justify-content:center}
+body[data-ui="dashboard"] #page-game .card-log{grid-area:log}
+
+@media(max-width:900px){.ui-theme-grid{grid-template-columns:repeat(2,1fr)}body[data-ui="workbench"] #page-game .game-grid{grid-template-columns:200px minmax(0,1fr) 220px}}
+body[data-ui]:not([data-ui="classic"]) .btn,body[data-ui]:not([data-ui="classic"]) .btn-ghost,body[data-ui]:not([data-ui="classic"]) .btn-launch,body[data-ui]:not([data-ui="classic"]) .instance-btn{white-space:nowrap;flex-shrink:0}
+body[data-ui="hero"] #page-game .card-account,body[data-ui="hero"] #page-game .card-version,body[data-ui="dashboard"] #page-game .card-account,body[data-ui="dashboard"] #page-game .card-version{min-height:0;overflow:hidden}
+body[data-ui="hero"] #page-game .account-body,body[data-ui="dashboard"] #page-game .account-body{gap:6px;height:calc(100% - 44px)}
+body[data-ui="hero"] #page-game .avatar-wrap canvas,body[data-ui="dashboard"] #page-game .avatar-wrap canvas{width:64px!important;height:64px!important}
+body[data-ui="hero"] #page-game .account-name,body[data-ui="dashboard"] #page-game .account-name{font-size:17px}
+body[data-ui="hero"] #page-game .account-tex,body[data-ui="dashboard"] #page-game .account-tex{gap:2px;font-size:10.5px}
+body[data-ui="hero"] #page-game .uuid,body[data-ui="dashboard"] #page-game .uuid{font-size:10px}
+body[data-ui="hero"] #page-game .account-body .acc-switch,body[data-ui="dashboard"] #page-game .account-body .acc-switch{max-width:150px}
+body[data-ui="workbench"] #page-game .game-grid .card-version .version-body,body[data-ui="sidebar"] #page-game .card-version .version-body{flex-wrap:wrap;justify-content:flex-start;gap:8px}
+body[data-ui="workbench"] #page-game .card-version .version-body .btn,body[data-ui="sidebar"] #page-game .card-version .version-body .btn{margin-left:0}
+body[data-ui="workbench"] #page-game .card-version .version-id,body[data-ui="sidebar"] #page-game .card-version .version-id{font-size:18px}
+body[data-ui="workbench"] #page-game .card-account .account-body,body[data-ui="sidebar"] #page-game .card-account .account-body{gap:7px}
+body[data-ui="workbench"] #page-game .card-account .avatar-wrap canvas,body[data-ui="sidebar"] #page-game .card-account .avatar-wrap canvas{width:72px!important;height:72px!important}
+body[data-ui="workbench"] #page-game .card-account .account-name,body[data-ui="sidebar"] #page-game .card-account .account-name{font-size:17px}
+body[data-ui="hero"] #page-game .avatar-wrap,body[data-ui="dashboard"] #page-game .avatar-wrap{padding:0;width:58px;height:58px}
+body[data-ui="hero"] #page-game .avatar-wrap canvas,body[data-ui="dashboard"] #page-game .avatar-wrap canvas{width:58px!important;height:58px!important}
+body[data-ui="hero"] #page-game #acc-api,body[data-ui="dashboard"] #page-game #acc-api{display:none}
+body[data-ui="hero"] #page-game .account-body,body[data-ui="dashboard"] #page-game .account-body{gap:4px}
+body[data-ui="hero"] #page-game .account-tex,body[data-ui="hero"] #page-game .uuid,body[data-ui="dashboard"] #page-game .account-tex,body[data-ui="dashboard"] #page-game .uuid,body[data-ui="workbench"] #page-game .account-tex,body[data-ui="workbench"] #page-game .uuid{display:none}
+body[data-ui="hero"] #page-game .account-body,body[data-ui="dashboard"] #page-game .account-body,body[data-ui="workbench"] #page-game .account-body{gap:8px}

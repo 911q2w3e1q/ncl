@@ -1,6 +1,3 @@
-/* 账号密码登录界面测试：标签页切换 / 表单项 / 校验 / 状态提示 / 事件订阅
- *
- * 用法：xvfb-run -a node_modules/.bin/electron --no-sandbox test/ms-password-ui-test.js */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');

@@ -1,6 +1,3 @@
-/* Wiki 内嵌浏览器测试
- *
- * 用法：xvfb-run -a node_modules/.bin/electron --no-sandbox test/wiki-browser-test.js */
 'use strict';
 
 const { app, BrowserWindow } = require('electron');

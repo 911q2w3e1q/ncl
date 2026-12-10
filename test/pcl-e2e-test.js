@@ -1,4 +1,3 @@
-/* PCL 目录兼容端到端测试：用真实 PCL2 目录结构跑一遍 NCL 主进程的关键路径 */
 'use strict';
 process.env.CUBE_TEST_MODE = '1';
 
@@ -18,10 +17,9 @@ function t(name, fn) {
   catch (e) { failed++; console.log(`FAIL  ${name}\n      ${e.message}`); }
 }
 
-// 搭一个真实 PCL2 安装目录
 function makePcl2() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ncl-pcl2-'));
-  fs.mkdirSync(path.join(base, 'PCL'));                  // PCL 标记与 .minecraft 平级
+  fs.mkdirSync(path.join(base, 'PCL'));                  
   fs.writeFileSync(path.join(base, 'PCL2.exe'), '');
   const mc = path.join(base, '.minecraft');
   const vdir = path.join(mc, 'versions', '1.20.1-forge');
@@ -36,7 +34,6 @@ function makePcl2() {
     id: '1.20.1-forge', type: 'release', releaseTime: '2024-01-01',
     mainClass: 'net.minecraft.client.main.Main', libraries: [], assetIndex: { id: 'legacy' }, downloads: {},
   }));
-  // PCL 常在游戏根目录留下这些（assets/libraries/versions 是必须的，mods/saves 常为空残留）
   fs.mkdirSync(path.join(mc, 'assets'), { recursive: true });
   fs.mkdirSync(path.join(mc, 'libraries'), { recursive: true });
   fs.mkdirSync(path.join(mc, 'mods'), { recursive: true });
@@ -47,7 +44,6 @@ function makePcl2() {
 const { base, mc, vdir } = makePcl2();
 core.setGameRoot(mc);
 
-// 用户选中该版本（真实操作顺序）
 const settings = core.loadSettings();
 settings.selectedVersionId = '1.20.1-forge';
 core.saveSettings(settings);

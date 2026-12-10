@@ -1,4 +1,3 @@
-/* 核心逻辑测试 */
 'use strict';
 process.env.CUBE_TEST_MODE = '1';
 process.env.CUBE_LAUNCHER_ROOT = process.env.CUBE_LAUNCHER_ROOT || '/tmp/cube-test';

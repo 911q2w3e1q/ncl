@@ -1,4 +1,3 @@
-/* AI 报错分析模块测试：配置 / 现场采集 / 动作执行安全性 / JSON 解析 */
 'use strict';
 process.env.CUBE_TEST_MODE = '1';
 const assert = require('assert');

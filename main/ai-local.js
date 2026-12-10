@@ -31,14 +31,20 @@ function ensureWorker(getWin, protocolName, baseUrl) {
       backgroundThrottling: false,
     },
   });
-  workerWin.on('closed', () => {
-    workerWin = null;
-    
+  const thisWin = workerWin;
+  thisWin.on('closed', () => {
+    if (workerWin === thisWin) workerWin = null;
     for (const [, p] of pending) {
       clearTimeout(p.timer);
       p.reject(new Error('本地 AI 推理窗口已关闭'));
     }
     pending.clear();
+    for (const [, w] of probeWaiters) {
+      clearTimeout(w.timer);
+      try { w.reject(new Error('本地 AI 推理窗口已关闭')); } catch {}
+    }
+    probeWaiters.clear();
+    progressCbs.clear();
   });
   
 
@@ -145,7 +151,6 @@ function disposeWorker() {
     try { workerWin.destroy(); } catch {}
   }
   workerWin = null;
-  // 清掉所有未完成的推理与探测：它们的超时定时器不 unref 的话会挡住进程退出
   for (const [, p] of pending) {
     try { clearTimeout(p.timer); } catch {}
     try { p.reject(new Error('已取消')); } catch {}

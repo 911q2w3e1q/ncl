@@ -1,4 +1,3 @@
-/* 启动流程测试 */
 'use strict';
 process.env.CUBE_TEST_MODE = '1';
 const ROOT = '/tmp/cube-test';

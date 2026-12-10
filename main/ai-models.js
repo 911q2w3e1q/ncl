@@ -3,30 +3,15 @@
 const fs = require('fs');
 const path = require('path');
 
-/**
- * 模型下载源（按优先级依次回退）。
- *
- * 为什么要有多个源：
- *   - 官方 huggingface.co 在国内基本不可达（实测 30s 超时）
- *   - hf-mirror.com 会被限流（实测 429 Too Many Requests，
- *     响应头带 ratelimit: "resolvers";r=32494;t=123，剩余配额很少）
- *   - ModelScope（魔搭）实测稳定，HTTP 200，1.4s 响应，且支持 Range 断点续传
- *
- * 单个源挂掉就整个模型下载失败 —— 这正是「0.5B 下载不了」的直接原因。
- */
 const HF_MIRROR = 'https://hf-mirror.com';
 const HF_ORIGIN = 'https://huggingface.co';
 const MODELSCOPE = 'https://www.modelscope.cn/models';
 
-/** 构造一个模型文件的所有候选下载地址（按优先级） */
 function sourceUrls(repo, rel) {
   const enc = rel.split('/').map(encodeURIComponent).join('/');
   return [
-    // ModelScope：国内直连，最稳
     `${MODELSCOPE}/${repo}/resolve/master/${enc}`,
-    // hf-mirror：国内镜像，但会被限流
     `${HF_MIRROR}/${repo}/resolve/main/${enc}`,
-    // 官方源：境外直连，兜底
     `${HF_ORIGIN}/${repo}/resolve/main/${enc}`,
   ];
 }
@@ -75,6 +60,12 @@ const LOCAL_MODELS = [
   },
 ];
 
+const KNOWN_REPOS = LOCAL_MODELS.map((m) => m.repo);
+
+function isKnownRepo(repo) {
+  return typeof repo === 'string' && KNOWN_REPOS.includes(repo);
+}
+
 const VARIANT_SUFFIX = {
   q4: '_q4',
   q4f16: '_q4f16',
@@ -118,7 +109,11 @@ function modelsRoot(launcherDir) {
 }
 
 function modelDir(launcherDir, repo) {
-  return path.join(modelsRoot(launcherDir), ...repo.split('/'));
+  if (!isKnownRepo(repo)) throw new Error('未知模型仓库');
+  const root = path.resolve(modelsRoot(launcherDir));
+  const dir = path.resolve(root, ...repo.split('/'));
+  if (dir !== root && !dir.startsWith(root + path.sep)) throw new Error('非法模型路径');
+  return dir;
 }
 
 function variantInstalled(launcherDir, def, variant) {
@@ -230,7 +225,6 @@ async function downloadModel(launcherDir, modelId, onProgress, options) {
         break;
       } catch (e) {
         lastErr = e;
-        // 换下一个源重试
         if (onProgress) {
           onProgress({
             loaded, total, file: rel, percent: percent(loaded, total),
@@ -273,16 +267,12 @@ async function downloadWithProgress(url, dest, onBytes, timeoutMs = 20 * 60 * 10
   const tmp = dest + '.part';
   let res = null;
   let reader = null;
+  let timer = null;
   try {
-    // 加超时：某个源卡住时不能一直挂着（否则用户看到「下载中」永远不动）
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      res = await fetch(url, { redirect: 'follow', signal: ctrl.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    res = await fetch(url, { redirect: 'follow', signal: ctrl.signal });
+    if (!res.ok) { clearTimeout(timer); throw new Error(`HTTP ${res.status}`); }
     const ws = fs.createWriteStream(tmp);
     reader = res.body.getReader();
     let got = 0;
@@ -299,8 +289,10 @@ async function downloadWithProgress(url, dest, onBytes, timeoutMs = 20 * 60 * 10
     await new Promise((r, j) => { ws.end(() => r()); ws.on('error', j); });
     if (writeError) throw writeError;
     fs.renameSync(tmp, dest);
+    clearTimeout(timer);
     return dest;
   } catch (e) {
+    if (timer) clearTimeout(timer);
     try { if (reader) { try { await reader.cancel(); } catch {} } } catch {}
     try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     throw e;
@@ -343,6 +335,8 @@ module.exports = {
   LOCAL_MODELS,
   VARIANT_SUFFIX,
   getModelDef,
+  KNOWN_REPOS,
+  isKnownRepo,
   modelsRoot,
   modelDir,
   listModels,

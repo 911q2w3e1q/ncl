@@ -196,9 +196,7 @@ function aiApplyModeUI() {
   const base = $('sp-ai-baseurl-card');
   const key = $('sp-ai-apikey-card');
   const model = $('sp-ai-model-card');
-  const cloud = $('sp-ai-cloud-box');
   if (box) box.hidden = !local;
-  if (cloud) cloud.hidden = local;
   if (base) base.hidden = local;
   if (key) key.hidden = local;
   if (model) model.hidden = local;
@@ -209,10 +207,6 @@ function aiApplyModeUI() {
       b.classList.toggle('seg-active', b.dataset.mode === aiMode);
     }
   }
-  const auto = $('sp-ai-auto');
-  const autoCard = auto && auto.closest ? auto.closest('.set-card') : null;
-  if (autoCard) autoCard.hidden = false;
-
   const devSeg = $('sp-ai-device');
   if (devSeg) {
     for (const b of devSeg.querySelectorAll('.seg-item')) {

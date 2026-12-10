@@ -1,4 +1,3 @@
-/* 本地模型运行时测试：设备探测 / 精度与后端匹配 / 上下文裁剪 / 权重变体 */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
