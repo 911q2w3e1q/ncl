@@ -35,6 +35,7 @@ const INVOKE_CHANNELS = new Set([
   'hub:status', 'hub:stop', 'hub:joinGame',
   'updater:check', 'updater:download', 'updater:apply',
   'instance:list', 'instance:switch', 'instance:create', 'instance:rename', 'instance:delete', 'instance:openDir',
+  'instance:pickRoot', 'instance:scanImport', 'instance:import',
   'shell:openPath', 'shell:openExternal', 'web:openInternal', 'web:closeInternal',
   'mods:scan', 'mods:checkUpdates', 'mods:update',
   'crash:diagnose', 'crash:rules', 'crash:fix',

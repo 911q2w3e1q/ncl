@@ -997,6 +997,9 @@ const mockApi = (channel, ...args) => new Promise((resolve) => {
       case 'help:list': resolve({ ok: true, categories: ['入门', '账号', '进阶'], articles: [{ id: 'start', title: '第一次启动游戏', category: '入门', tags: [] }] }); break;
       case 'help:get': resolve({ ok: true, article: { id: 'start', title: '第一次启动游戏', body: '安装版本后点启动', related: [] } }); break;
       case 'help:search': resolve({ ok: true, articles: [{ id: 'start', title: '第一次启动游戏', category: '入门', tags: [] }] }); break;
+      case 'instance:pickRoot': resolve({ ok: false, canceled: true }); break;
+      case 'instance:scanImport': resolve({ ok: true, items: [] }); break;
+      case 'instance:import': resolve({ ok: false, error: '预览模式不可导入实例' }); break;
       default: resolve(null);
     }
   }, 120);
@@ -2650,6 +2653,30 @@ function bindInstanceUI() {
     if (!r.ok) { toast(r.error || '创建失败'); return; }
     toast('已创建并切换：' + name, true);
     await refresh();
+  };
+  const importBtn = $('btn-instance-import');
+  if (importBtn) importBtn.onclick = async () => {
+    const picked = await api('instance:pickRoot');
+    if (!picked || !picked.ok || !picked.dir) return;
+    const scan = await api('instance:scanImport', { dir: picked.dir });
+    if (!scan || !scan.ok) { toast((scan && scan.error) || '扫描失败'); return; }
+    const list = scan.items || [];
+    if (!list.length) { toast('该目录下未找到 MultiMC / Prism 实例'); return; }
+    const lines = list.map((it, i) => {
+      const ld = it.loader ? ` · ${it.loader.kind} ${it.loader.version}` : '';
+      return `${i + 1}. ${it.name} (${it.mc}${ld})`;
+    });
+    const ans = window.prompt('发现以下实例，输入序号导入（多个用逗号）：\n\n' + lines.join('\n'), '1');
+    if (!ans) return;
+    const pickedIdx = String(ans).split(/[,，\s]+/).map((x) => parseInt(x, 10) - 1).filter((n) => n >= 0 && n < list.length);
+    if (!pickedIdx.length) return;
+    let done = 0;
+    for (const idx of pickedIdx) {
+      const r = await api('instance:import', { item: list[idx] });
+      if (r && r.ok) done++;
+      else toast((r && r.error) || '导入失败：' + list[idx].name);
+    }
+    if (done) { toast('已导入 ' + done + ' 个实例', true); await refresh(); }
   };
 }
 

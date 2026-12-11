@@ -51,6 +51,7 @@ const nbtEditor = require('./nbt-editor');
 const savePresets = require('./save-presets');
 const packs = require('./packs');
 const modpack = require('./modpack');
+const instanceImport = require('./instance-import');
 const dlSchema = require('./dl-schema');
 const bgm = require('./bgm');
 const gameRoots = require('./game-roots');
@@ -4910,6 +4911,56 @@ function registerIPC() {
   ipcMain.handle('launcher:setGameRoot', async (_, newRoot) => {
     try { return await applyGameRoot(newRoot); }
     catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('instance:pickRoot', async () => {
+    try {
+      const r = await dialog.showOpenDialog(win, { title: '选择 MultiMC / Prism 实例根目录（包含若干实例子文件夹）', properties: ['openDirectory'] });
+      if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+      return { ok: true, dir: r.filePaths[0] };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('instance:scanImport', async (_, payload) => {
+    try {
+      const dir = payload && payload.dir;
+      if (!dir || !exists(dir)) return { ok: false, error: '目录不存在' };
+      const found = instanceImport.scanDir(dir);
+      return { ok: true, dir, items: found };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('instance:import', async (_, payload) => {
+    try {
+      const item = payload && payload.item;
+      if (!item || !item.gameDir || !exists(item.gameDir)) return { ok: false, error: '实例目录无效' };
+      const insts = loadInstances();
+      const id = 'mmc-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex');
+      const inst = {
+        id,
+        name: item.name || ('导入实例 · ' + item.mc),
+        gameRoot: item.gameDir,
+        versionId: item.loaderVersionId || item.mc || null,
+        mc: item.mc,
+        loader: item.loader || null,
+        importedFrom: item.dir || '',
+        createdAt: Date.now(),
+        isolated: false,
+      };
+      insts.list.push(inst);
+      insts.current = id;
+      saveInstances(insts);
+      if (item.loaderVersionId) {
+        const ss = loadSettings();
+        ss.perVersion[item.loaderVersionId] = { ...(ss.perVersion[item.loaderVersionId] || {}), packGameRoot: item.gameDir, isolation: false };
+        saveSettings(ss);
+      } else if (item.mc) {
+        const ss = loadSettings();
+        ss.perVersion[item.mc] = { ...(ss.perVersion[item.mc] || {}), packGameRoot: item.gameDir, isolation: false };
+        saveSettings(ss);
+      }
+      const r = await applyGameRoot(item.gameDir);
+      if (!r.ok) return r;
+      return { ok: true, state: getState(), instance: inst };
+    } catch (e) { return { ok: false, error: e.message }; }
   });
 
   ipcMain.handle('instance:list', async () => loadInstances());
