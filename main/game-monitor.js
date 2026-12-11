@@ -24,16 +24,24 @@ function runPS(script, cb, exec) {
 }
 
 function parseGlobalNvidia(stdout) {
-  const line = String(stdout || '').split(/\r?\n/).map((x) => x.trim()).find(Boolean);
-  if (!line) return null;
-  const parts = line.split(',').map((x) => x.trim());
-  if (parts.length < 1) return null;
-  const gpu = parseFloat(parts[0]);
-  if (!isFinite(gpu)) return null;
+  const lines = String(stdout || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  if (!lines.length) return null;
+  let pctSum = 0, pctCount = 0, usedSum = 0, totalSum = 0, hasUsed = false, hasTotal = false;
+  for (const line of lines) {
+    const parts = line.split(',').map((x) => x.trim());
+    const gpu = parseFloat(parts[0]);
+    if (!isFinite(gpu)) continue;
+    pctSum += Math.min(100, Math.max(0, gpu));
+    pctCount++;
+    if (parts.length > 1 && isFinite(parseFloat(parts[1]))) { usedSum += parseFloat(parts[1]); hasUsed = true; }
+    if (parts.length > 2 && isFinite(parseFloat(parts[2]))) { totalSum += parseFloat(parts[2]); hasTotal = true; }
+  }
+  if (!pctCount) return null;
   return {
-    percent: round(Math.min(100, Math.max(0, gpu)), 1),
-    memUsedMB: parts.length > 1 && isFinite(parseFloat(parts[1])) ? round(parseFloat(parts[1]), 0) : null,
-    memTotalMB: parts.length > 2 && isFinite(parseFloat(parts[2])) ? round(parseFloat(parts[2]), 0) : null,
+    percent: round(pctSum / pctCount, 1),
+    memUsedMB: hasUsed ? round(usedSum, 0) : null,
+    memTotalMB: hasTotal ? round(totalSum, 0) : null,
+    gpuCount: pctCount,
     source: 'nvidia-smi',
   };
 }
@@ -209,9 +217,9 @@ function createMonitor(opts) {
             const lower = String(r.name).toLowerCase().replace(/\.exe$/, '');
             const prev = lastProc.get(r.pid);
             let cpuPct = 0;
-            if (prev && r.cpuTicks >= prev.cpuTicks) {
-              const dTicks = r.cpuTicks - prev.cpuTicks;
-              cpuPct = round((dTicks / (dt * 10 * cpu.cores)) * 100, 1);
+            if (prev !== undefined && r.cpuTicks >= prev) {
+              const dTicks = r.cpuTicks - prev;
+              cpuPct = round((dTicks / (dt * 10000 * cpu.cores)) * 100, 1);
               cpuPct = Math.min(100, Math.max(0, cpuPct));
             }
             curProcs.set(r.pid, r.cpuTicks);
@@ -243,7 +251,8 @@ function createMonitor(opts) {
           }
 
           push(history.cpu, cpu.percent);
-          push(history.gpu, gpuInfo ? gpuInfo.percent : 0);
+          if (gpuInfo) push(history.gpu, gpuInfo.percent);
+          else history.gpu = [];
           push(history.mem, mem.percent);
           push(history.gameMem, round(gameMem, 1));
 

@@ -163,6 +163,9 @@ async function main() {
     const ed = require('../main/easytier-download.js');
     assert.equal(ed.assetName('v2.6.4', 'windows', 'x86_64'), 'easytier-windows-x86_64-v2.6.4.zip');
     assert.equal(ed.assetName('2.6.4', 'linux', 'aarch64'), 'easytier-linux-aarch64-v2.6.4.zip');
+    assert.equal(ed.assetName('2.6.4', 'macos', 'aarch64'), 'easytier-macos-aarch64-v2.6.4.zip');
+    assert.equal(ed.assetName('2.6.4', 'windows', 'aarch64'), 'easytier-windows-arm64-v2.6.4.zip', 'Windows ARM 官方用 arm64 而非 aarch64');
+    assert.equal(ed.assetName('2.6.4', 'windows', 'i686'), 'easytier-windows-i686-v2.6.4.zip');
     assert.ok(ed.assetUrl('v2.6.4', 'windows', 'x86_64').includes('/v2.6.4/easytier-windows-x86_64-v2.6.4.zip'));
     assert.equal(await ed.latestVersion(async () => { throw new Error('offline'); }), ed.FALLBACK_VERSION, '离线回退固定版本');
     assert.equal(await ed.latestVersion(async () => ({ tag_name: 'v9.9.9' })), 'v9.9.9');
@@ -175,6 +178,20 @@ async function main() {
     assert.ok(html.includes('id="tw-bin-install"') && html.includes('id="hub-bin-install"'), '两个联机页均有一键安装按钮');
     const rj = read('renderer/renderer.js');
     assert.ok(rj.includes("api('easytier:install')"), '渲染层已调用安装通道');
+  });
+
+  console.log('\n=== 1.0.43 审查报告五项修复 ===');
+  await ok('42-01/02 CPU 读取与量纲修复', () => {
+    const src = read('main/game-monitor.js');
+    assert.ok(src.includes('prev !== undefined && r.cpuTicks >= prev'), 'lastProc 存数字、按数字读取');
+    assert.ok(src.includes('dt * 10000 * cpu.cores'), '量纲修正为 100ns→ms（10000 倍）');
+    assert.ok(!src.includes('dt * 10 * cpu.cores'), '旧的 1000 倍虚高公式已移除');
+  });
+  await ok('42-04 整合包隔离实例 gameRoot 绑定启动目录', () => {
+    const src = read('main/main.js');
+    const occurrences = src.split('gameRoot: target.gameDir, isolation: true').length - 1;
+    assert.ok(occurrences >= 2, 'CF 与 Modrinth 两条路径均绑定 gameRoot（实际 ' + occurrences + ' 处）');
+    assert.ok(src.includes('if (vs.gameRoot && path.isAbsolute(vs.gameRoot)) return vs.gameRoot;'), '启动目录解析优先用实例 gameRoot');
   });
 
   console.log('\n通过 ' + pass + ' / 失败 ' + fail);

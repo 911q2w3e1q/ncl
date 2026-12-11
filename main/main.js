@@ -1199,6 +1199,7 @@ function mcSupportsGraphicsBackend(versionId) {
 function resolveVersionGameDir(versionId, settings) {
   const P = paths();
   const vs = versionSettings(settings, versionId);
+  if (vs.gameRoot && path.isAbsolute(vs.gameRoot)) return vs.gameRoot;
   const base = path.join(P.versions, versionId);
   return gameLayout.resolveVersionGameDir({
     versionBase: base,
@@ -3012,6 +3013,9 @@ async function installModpack(payload, onProgress) {
         const insts = loadInstances();
         const inst = insts.list && insts.list.find((x) => x && x.id === target.id);
         if (inst) { inst.versionId = boundVersion; saveInstances(insts); }
+        const ss = loadSettings();
+        ss.perVersion[boundVersion] = { ...(ss.perVersion[boundVersion] || {}), gameRoot: target.gameDir, isolation: true };
+        saveSettings(ss);
       }
       installOk = true;
       const optNote = (r && r.failedOptional > 0) ? `（${r.failedOptional} 个可选文件缺失）` : '';
@@ -3067,6 +3071,9 @@ async function installModpack(payload, onProgress) {
       const insts = loadInstances();
       const inst = insts.list && insts.list.find((x) => x && x.id === target.id);
       if (inst) { inst.versionId = boundVersion; saveInstances(insts); }
+      const ss = loadSettings();
+      ss.perVersion[boundVersion] = { ...(ss.perVersion[boundVersion] || {}), gameRoot: target.gameDir, isolation: true };
+      saveSettings(ss);
     }
     const files = index.files || [];
     let done = 0;

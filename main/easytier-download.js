@@ -26,7 +26,9 @@ function assetName(version, platform, arch) {
   const v = String(version || FALLBACK_VERSION).replace(/^v/, '');
   const p = platform || platformKey();
   const a = arch || archKey();
-  const archPart = (p === 'windows' && a === 'i686') ? 'i686' : a;
+  let archPart = a;
+  if (p === 'windows' && a === 'i686') archPart = 'i686';
+  else if (p === 'windows' && a === 'aarch64') archPart = 'arm64';
   return `easytier-${p}-${archPart}-v${v}.zip`;
 }
 

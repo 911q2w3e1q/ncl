@@ -31,6 +31,14 @@ function main() {
     assert.equal(gm.parseGlobalNvidia('  \n'), null);
   });
 
+  ok('parseGlobalNvidia 多卡取平均利用率、显存求和', () => {
+    const r = gm.parseGlobalNvidia('40, 1000, 4000\n80, 2000, 4000\n');
+    assert.equal(r.gpuCount, 2);
+    assert.equal(r.percent, 60);
+    assert.equal(r.memUsedMB, 3000);
+    assert.equal(r.memTotalMB, 8000);
+  });
+
   ok('parseGlobalNvidia 利用率钳制在 0-100', () => {
     assert.equal(gm.parseGlobalNvidia('150, 1, 2').percent, 100);
     assert.equal(gm.parseGlobalNvidia('-5, 1, 2').percent, 0);
@@ -156,9 +164,43 @@ function main() {
         try {
           assert.equal(snap.global.gpu.source, 'none');
           assert.equal(snap.game.processes[0].gpu, null);
+          assert.equal(snap.history.gpu.length, 0, '无 N卡时不记录 GPU 历史，避免画 0% 假曲线');
           resolve();
         } catch (e) { reject(e); }
       });
+    });
+  }))
+  .then(() => okAsync('CPU 占用率量纲正确：两帧 ticks 差值得出合理百分比（非恒0、非虚高1000倍）', () => {
+    const cores = 8;
+    const eightCoreOs = {
+      cpus: () => Array.from({ length: cores }, () => ({ model: 'Fake', times: { user: 100, idle: 100, sys: 0, nice: 0, irq: 0 } })),
+      totalmem: () => 8 * 1048576 * 1024,
+      freemem: () => 3 * 1048576 * 1024,
+    };
+    let frame = 0;
+    const ticksA = 1000000;
+    const ticksB = 9000000;
+    const cpuExec = (file, args, t, cb) => {
+      if (/powershell/.test(file)) {
+        const ticks = frame === 0 ? ticksA : ticksB;
+        cb(null, `100|java.exe|1048576000|${ticks}|net.minecraft.client.main.Main`);
+        return;
+      }
+      cb(new Error('unknown ' + file));
+    };
+    let clock = 1000;
+    const mon = gm.createMonitor({ exec: cpuExec, platform: 'win32', os: eightCoreOs, now: () => clock, getGamePid: () => 100 });
+    const snap = () => new Promise((resolve, reject) => mon.snapshot((err, s) => err ? reject(err) : resolve(s)));
+    return snap().then((first) => {
+      assert.equal(first.game.processes[0].cpu, 0, '首帧无基准，CPU 应为 0');
+      frame = 1;
+      clock = 3000;
+      return snap();
+    }).then((second) => {
+      const cpu = second.game.processes[0].cpu;
+      const expected = (ticksB - ticksA) / (2000 * 10000 * cores) * 100;
+      assert.ok(Math.abs(cpu - expected) < 0.1, '期望约 ' + expected + '%，实际 ' + cpu + '%');
+      assert.ok(cpu > 0 && cpu < 100, 'CPU 应在合理区间，非恒0也非被钳到100');
     });
   }))
   .then(() => {
