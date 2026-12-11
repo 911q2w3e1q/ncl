@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NCL 性能浮窗</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; font-family: "Microsoft YaHei", "PingFang SC", sans-serif; }
+  body { display: flex; align-items: center; justify-content: center; }
+  .panel {
+    width: calc(100% - 12px); height: calc(100% - 12px);
+    background: rgba(48, 52, 58, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 12px;
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
+    color: #e8eaed; padding: 9px 11px; position: relative;
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .title { font-size: 12px; font-weight: 600; letter-spacing: .5px; color: #f2f3f5; -webkit-app-region: drag; user-select: none; flex: 1; }
+  .btn {
+    width: 20px; height: 20px; border-radius: 6px; border: none; cursor: pointer;
+    background: rgba(255,255,255,.08); color: #e8eaed; font-size: 12px; line-height: 20px; text-align: center;
+  }
+  .btn:hover { background: rgba(255,255,255,.16); }
+  .btn-row { display: flex; gap: 4px; }
+  .lines { display: flex; flex-direction: column; gap: 3px; }
+  .line { display: flex; justify-content: space-between; font-size: 12px; }
+  .line .k { color: #aeb3bb; }
+  .line .v { color: #fff; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .empty { font-size: 11px; color: #9aa0a8; text-align: center; padding: 12px 0; }
+  .picker {
+    position: absolute; top: 34px; right: 8px; z-index: 5;
+    background: rgba(38, 41, 46, 0.96); border: 1px solid rgba(255,255,255,.12);
+    border-radius: 9px; padding: 7px; min-width: 128px; display: none;
+    box-shadow: 0 6px 18px rgba(0,0,0,.4);
+  }
+  .picker.open { display: block; }
+  .picker label { display: flex; align-items: center; gap: 6px; font-size: 11px; padding: 3px 2px; cursor: pointer; color: #dfe2e6; }
+  .picker input { accent-color: #ff7fb0; cursor: pointer; }
+  .hint { font-size: 10px; color: #8b9098; text-align: center; margin-top: 5px; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="top">
+    <div class="title">NCL 性能</div>
+    <div class="btn-row">
+      <button class="btn" id="cfgBtn" title="显示项">⚙</button>
+      <button class="btn" id="closeBtn" title="隐藏">×</button>
+    </div>
+  </div>
+  <div class="lines" id="lines"><div class="empty">等待游戏数据…</div></div>
+  <div class="picker" id="picker"></div>
+  <div class="hint">拖动标题栏移动 · 可穿透点击</div>
+</div>
+<script>
+const FIELD_LABELS = { fps: '平均帧率', gameMem: '游戏内存', cpu: 'CPU', gpu: 'GPU', gpuMem: '显存', sysMem: '系统内存', procCount: '游戏进程' };
+const linesEl = document.getElementById('lines');
+const pickerEl = document.getElementById('picker');
+let config = { fields: {}, opacity: 0.72 };
+
+function renderLines(payload) {
+  const lines = payload && payload.lines;
+  if (!lines || !lines.length) { linesEl.innerHTML = '<div class="empty">未勾选显示项</div>'; return; }
+  linesEl.innerHTML = lines.map((l) => '<div class="line"><span class="k">' + l[0] + '</span><span class="v">' + l[1] + '</span></div>').join('');
+}
+
+function renderPicker() {
+  pickerEl.innerHTML = Object.keys(FIELD_LABELS).map((k) =>
+    '<label><input type="checkbox" data-k="' + k + '"' + (config.fields[k] ? ' checked' : '') + '>' + FIELD_LABELS[k] + '</label>'
+  ).join('');
+  pickerEl.querySelectorAll('input').forEach((el) => {
+    el.addEventListener('change', () => {
+      config.fields[el.dataset.k] = el.checked;
+      window.cube.invoke('overlay:setConfig', config);
+    });
+  });
+}
+
+window.cube.on('perf-overlay:data', renderLines);
+window.cube.on('perf-overlay:config', (cfg) => { config = cfg; renderPicker(); });
+
+window.cube.invoke('overlay:getConfig').then((cfg) => { config = cfg; renderPicker(); }).catch(() => renderPicker());
+document.getElementById('cfgBtn').addEventListener('click', () => pickerEl.classList.toggle('open'));
+document.getElementById('closeBtn').addEventListener('click', () => window.cube.invoke('overlay:hide'));
+</script>
+</body>
+</html>

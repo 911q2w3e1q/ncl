@@ -2066,7 +2066,10 @@ SOFTWARE.</p>
               <span>房主给的房间码</span>
               <input type="text" id="hub-join-code" placeholder="36045:35671:83926:00068" />
             </label>
-            <button class="tw-btn" id="hub-join-room">加入房间</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="tw-btn" id="hub-join-room">加入房间</button>
+              <button class="tw-btn primary" id="hub-quick-join" title="输入房间码后一步完成组网并启动游戏进服">一键联机</button>
+            </div>
             <div class="tw-msg" id="hub-guest-msg"></div>
             <div class="tw-hint" id="hub-join-result" hidden></div>
             <button class="tw-btn" id="hub-join-game" hidden>启动游戏并进服</button>
@@ -2251,6 +2254,7 @@ SOFTWARE.</p>
           </div>
           <div class="monitor-actions">
             <span class="monitor-badge off" id="mon-status">未开始监测</span>
+            <button class="btn-ghost btn-sm" id="mon-overlay">性能浮窗</button>
             <button class="btn-ghost btn-sm" id="mon-reset">重置统计</button>
             <button class="btn" id="mon-refresh">刷新</button>
           </div>
@@ -2877,6 +2881,11 @@ SOFTWARE.</p>
           <div class="cr-sect-title">离线诊断结论与一键修复</div>
           <div class="cr-causes" id="cr-causes"></div>
           <div class="cr-fixes" id="cr-fixes"></div>
+          <div class="cr-autofix-bar" id="cr-autofix-bar" hidden>
+            <button class="btn btn-sm" id="cr-autofix-run">一键修复全部</button>
+            <button class="btn-ghost btn-sm" id="cr-autofix-rollback" hidden>回滚设置</button>
+            <span class="cr-autofix-msg" id="cr-autofix-msg"></span>
+          </div>
         </div>
         
         <div class="cr-sect" id="cr-ai-wrap" hidden>

@@ -4371,6 +4371,7 @@ function bindOnlinePage() {
   $('hub-scan-port').onclick = hubScanPort;
   $('hub-set-port').onclick = hubSetPort;
   $('hub-join-room').onclick = hubJoinRoom;
+  if ($('hub-quick-join')) $('hub-quick-join').onclick = hubQuickJoin;
   $('hub-join-game').onclick = hubJoinGame;
   $('hub-stop').onclick = hubStop;
   $('hub-copy-code').onclick = hubCopyCode;
@@ -4816,6 +4817,33 @@ async function hubJoinRoom() {
   finally { btn.disabled = false; }
 }
 
+async function hubQuickJoin() {
+  const input = $('hub-join-code');
+  const code = input ? input.value.trim() : '';
+  if (!code) { hubMsg('hub-guest-msg', '请填写房主给的房间码', 'err'); return; }
+  const versionId = online.versionId || (state && state.settings && state.settings.selectedVersionId);
+  if (!versionId) { hubMsg('hub-guest-msg', '请先在左边选一个已安装的版本', 'err'); return; }
+  hubMsg('hub-guest-msg', '一键联机：正在组网并启动游戏…（最多约 25 秒）');
+  const qbtn = $('hub-quick-join'); if (qbtn) qbtn.disabled = true;
+  const jbtn = $('hub-join-room'); if (jbtn) jbtn.disabled = true;
+  try {
+    const r = await api('hub:quickJoin', { code, versionId });
+    if (r && r.ok) {
+      hubUI.address = r.address;
+      hubMsg('hub-guest-msg', '已一键联机：启动游戏连接 ' + r.address, 'ok');
+      const result = $('hub-join-result');
+      if (result) { result.hidden = false; result.innerHTML = '<b>联机地址：</b>' + r.address + '<br><b>房间码：</b>' + r.code; }
+      const joinGame = $('hub-join-game'); if (joinGame) joinGame.hidden = true;
+      hubStatus('一键联机已启动', true);
+      const stop = $('hub-stop'); if (stop) stop.hidden = false;
+      hubStartLogTimer();
+    } else {
+      hubMsg('hub-guest-msg', '一键联机失败' + ((r && r.stage) ? '（' + r.stage + '）' : '') + '：' + ((r && r.error) || ''), 'err');
+    }
+  } catch (e) { hubMsg('hub-guest-msg', '一键联机失败：' + (e.message || e), 'err'); }
+  finally { if (qbtn) qbtn.disabled = false; if (jbtn) jbtn.disabled = false; }
+}
+
 async function hubJoinGame() {
   if (!hubUI.address) { hubMsg('hub-guest-msg', '请先加入房间', 'err'); return; }
   const versionId = online.versionId || (state && state.settings && state.settings.selectedVersionId);
@@ -4930,6 +4958,13 @@ function renderCrashReportModal(st) {
         };
       });
     }
+    const afBar = $('cr-autofix-bar');
+    if (afBar) {
+      afBar.hidden = !(d.fixes || []).length;
+      const afMsg = $('cr-autofix-msg'); if (afMsg) afMsg.textContent = '';
+      const rb = $('cr-autofix-rollback'); if (rb) rb.hidden = true;
+      window.__crAutoFixFixes = d.fixes || [];
+    }
   }
   if ($('cr-raw-log')) $('cr-raw-log').textContent = st.logTail || '';
   const modal = $('modal-crash-report');
@@ -4938,6 +4973,35 @@ function renderCrashReportModal(st) {
 
 function bindCrashReportModal() {
   const $ = (id) => document.getElementById(id);
+  if ($('cr-autofix-run')) $('cr-autofix-run').onclick = async () => {
+    const fixes = window.__crAutoFixFixes || [];
+    const btn = $('cr-autofix-run'), msg = $('cr-autofix-msg');
+    btn.disabled = true;
+    if (msg) msg.textContent = '正在应用可自动执行的修复…';
+    try {
+      const r = await api('crash:autoFix', { fixes });
+      if (r && r.ok) {
+        const s = r.summary || {};
+        if (msg) msg.textContent = `已应用 ${s.applied || 0} 项${s.failed ? `，失败 ${s.failed} 项` : ''}${r.manual && r.manual.length ? `；${r.manual.length} 项需手动处理` : ''}`;
+        const rb = $('cr-autofix-rollback'); if (rb && r.snapshotPath) { rb.hidden = false; rb.dataset.snapshot = r.snapshotPath; }
+        document.querySelectorAll('#cr-fixes [data-crfix]').forEach((b, i) => {
+          const res = r.results && r.results.find((z) => z.label === (fixes[i] && fixes[i].label) || z.kind === (fixes[i] && fixes[i].kind));
+          if (res) { b.textContent = '✓ ' + (res.message || '已应用'); b.disabled = true; }
+        });
+        toast('一键修复完成', true);
+      } else {
+        if (msg) msg.textContent = '一键修复失败：' + ((r && r.error) || '无可自动修复项');
+      }
+    } catch (e) { if (msg) msg.textContent = '一键修复失败：' + e.message; }
+    finally { btn.disabled = false; }
+  };
+  if ($('cr-autofix-rollback')) $('cr-autofix-rollback').onclick = async () => {
+    const snapshotPath = $('cr-autofix-rollback').dataset.snapshot;
+    try {
+      const r = await api('crash:autoFixRollback', { snapshotPath });
+      toast(r && r.ok ? '已回滚设置' : ((r && r.error) || '回滚失败'), !!(r && r.ok));
+    } catch (e) { toast('回滚失败：' + e.message); }
+  };
   if ($('cr-btn-copy')) $('cr-btn-copy').onclick = async () => {
     const text = crashReportState.text || (crashReportState.report ? crashReportState.report.summary : '');
     try { await navigator.clipboard.writeText(text); toast('解析报告已复制', true); }
@@ -6165,7 +6229,52 @@ function mockNbtDiff(a, b) {
         html += '</ul></div>';
       }
       if (!r.missing.length && !r.conflicts.length && !r.duplicates.length) html += '<div class="tool-empty">没有发现问题，模组依赖完整。</div>';
+      html += '<div class="tool-row" style="margin-top:12px"><button class="btn" id="dep-autofix-btn">一键解决</button><span class="tool-desc" id="dep-autofix-msg">自动禁用冲突模组、列出缺失前置的下载入口</span></div><div id="dep-autofix-plan"></div>';
       showPanel('模组依赖分析', html);
+      const afBtn = $('dep-autofix-btn');
+      if (afBtn) afBtn.onclick = async () => {
+        const msg = $('dep-autofix-msg'), planBox = $('dep-autofix-plan');
+        afBtn.disabled = true;
+        if (msg) msg.textContent = '正在生成修复方案…';
+        try {
+          const plan = await api('mods:conflictPlan', {});
+          if (!plan || !plan.ok) { if (msg) msg.textContent = '生成方案失败：' + ((plan && plan.error) || ''); return; }
+          let ph = '';
+          if (plan.disable && plan.disable.length) {
+            ph += '<div class="tool-group"><h4>可自动禁用（解决冲突）</h4>';
+            for (const d of plan.disable) ph += `<label class="tool-kv"><input type="checkbox" class="dep-disable" data-file="${esc(d.file)}" checked /><span>${esc(d.target)} — ${esc(d.reason)}（${esc(d.file)}）</span></label>`;
+            ph += '</div>';
+          }
+          if (plan.download && plan.download.length) {
+            ph += '<div class="tool-group"><h4>缺失前置（点「去下载」跳转下载页）</h4>';
+            for (const d of plan.download) ph += `<div class="tool-kv"><span>${esc(d.reason)}</span><button class="btn-ghost btn-sm dep-dl" data-q="${esc(d.query)}">去下载</button></div>`;
+            ph += '</div>';
+          }
+          if (!(plan.disable || []).length && !(plan.download || []).length) ph = '<div class="tool-empty">依赖健康，无需修复。</div>';
+          ph += (plan.disable || []).length ? '<div class="tool-row"><button class="btn" id="dep-autofix-apply">应用：禁用所选冲突模组</button><span class="tool-desc" id="dep-autofix-result"></span></div>' : '';
+          if (planBox) planBox.innerHTML = ph;
+          if (msg) msg.textContent = `方案：禁用 ${plan.counts.disable} 项 / 下载 ${plan.counts.download} 项 / 待手动 ${plan.counts.unresolved} 项`;
+          const apply = $('dep-autofix-apply');
+          if (apply) apply.onclick = async () => {
+            const files = Array.from(document.querySelectorAll('.dep-disable:checked')).map((el) => el.dataset.file);
+            if (!files.length) { if ($('dep-autofix-result')) $('dep-autofix-result').textContent = '未勾选任何模组'; return; }
+            if (!confirm('确定禁用所选 ' + files.length + ' 个模组？随时可在模组管理里重新启用。')) return;
+            apply.disabled = true;
+            try {
+              const rr = await api('mods:conflictApply', { files });
+              if ($('dep-autofix-result')) $('dep-autofix-result').textContent = rr && rr.ok ? `已禁用 ${rr.summary.ok} 个（可随时恢复）` : ((rr && rr.error) || '应用失败');
+              if (rr && rr.ok) afBtn.click();
+            } catch (e) { if ($('dep-autofix-result')) $('dep-autofix-result').textContent = '应用失败：' + e.message; }
+            finally { apply.disabled = false; }
+          };
+          document.querySelectorAll('.dep-dl').forEach((b) => b.onclick = () => {
+            const nav = document.querySelector('.nav-item[data-page="download"]'); if (nav) nav.click();
+            const inp = $('dl-search') || $('download-search');
+            if (inp) { inp.value = b.dataset.q; inp.dispatchEvent(new Event('input', { bubbles: true })); }
+          });
+        } catch (e) { if (msg) msg.textContent = '生成方案失败：' + e.message; }
+        finally { afBtn.disabled = false; }
+      };
     },
     saves: async () => {
       const r = await api('saves:insight', {});
@@ -7125,6 +7234,20 @@ function mockNbtDiff(a, b) {
   window.NCLMonitor = ctrl;
   const rb = $('mon-refresh');
   if (rb) rb.onclick = () => refreshM();
+  const ob = $('mon-overlay');
+  if (ob) {
+    APIM('overlay:status').then((r) => {
+      ob.textContent = r && r.visible ? '关闭浮窗' : '性能浮窗';
+      ob.classList.toggle('active', !!(r && r.visible));
+    }).catch(() => {});
+    ob.onclick = async () => {
+      try {
+        const r = await APIM('overlay:toggle');
+        ob.textContent = r && r.visible ? '关闭浮窗' : '性能浮窗';
+        ob.classList.toggle('active', !!(r && r.visible));
+      } catch (e) { toast && toast('浮窗切换失败：' + e.message); }
+    };
+  }
 })();
 
 if (window.NCLExtraWire) window.NCLExtraWire.init(api, toast);

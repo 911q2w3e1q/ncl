@@ -17,6 +17,7 @@ const assets = require('./assets');
 const integrity = require('./integrity');
 const memoryOptimizer = require('./memory-optimizer');
 const gameMonitor = require('./game-monitor');
+const perfOverlay = require('./perf-overlay');
 const aiLocal = require('./ai-local');
 const aiServer = require('./ai-server');
 const fabricApi = require('./fabric-api');
@@ -42,6 +43,8 @@ const accountNet = require('./account-net');
 const modUpdater = require('./mod-updater');
 const modsManager = require('./mods');
 const crashFix = require('./crash-fix');
+const crashAutoFix = require('./crash-autofix');
+const modConflictFix = require('./mod-conflict-fix');
 const instanceTemplate = require('./instance-template');
 const savesDetail = require('./saves-detail');
 const crashParser = require('./crash-parser');
@@ -967,7 +970,7 @@ function publicAccounts(d) {
   };
 }
 
-const DEFAULT_GLOBAL_SETTINGS = { memory: 2048, javaPath: '', width: 854, height: 480, fullscreen: false, jvmArgs: '', isolation: true, serverAddress: '', mirror: false, accent: 'pink', background: '', backgroundName: '', gameRoot: '', gameRootPrev: '', autoInstallPrereq: false, easyTierBinDir: '', ai: { ...aiAnalyzer.AI_DEFAULTS }, dl: dlSchema.buildDefaults() };
+const DEFAULT_GLOBAL_SETTINGS = { memory: 2048, javaPath: '', width: 854, height: 480, fullscreen: false, jvmArgs: '', isolation: true, serverAddress: '', mirror: false, accent: 'pink', background: '', backgroundName: '', gameRoot: '', gameRootPrev: '', autoInstallPrereq: false, easyTierBinDir: '', overlay: perfOverlay.normalizeConfig(null), ai: { ...aiAnalyzer.AI_DEFAULTS }, dl: dlSchema.buildDefaults() };
 function loadSettings() {
   const s = loadJSON(settingsPath(), {
     selectedVersionId: null,
@@ -4132,6 +4135,50 @@ function registerIPC() {
   ipcMain.handle('monitor:kill', async (_, pid) => await new Promise((resolve) => monitor.kill(pid, resolve)));
   ipcMain.handle('monitor:reset', async () => { monitor.reset(); return { ok: true }; });
 
+  const overlay = perfOverlay.createOverlay({
+    getSnapshot: () => new Promise((resolve) => monitor.snapshot((err, snap) => resolve(err ? null : snap))),
+    getConfig: () => loadSettings().global.overlay,
+    setConfig: (cfg) => {
+      const s = loadSettings();
+      s.global.overlay = perfOverlay.normalizeConfig(cfg);
+      saveSettings(s);
+      if (overlay) overlay.refreshConfig();
+    },
+  });
+  ipcMain.handle('overlay:show', async () => {
+    const s = loadSettings();
+    if (!s.global.overlay) s.global.overlay = perfOverlay.normalizeConfig(null);
+    s.global.overlay.enabled = true;
+    saveSettings(s);
+    overlay.show();
+    return { ok: true, visible: true };
+  });
+  ipcMain.handle('overlay:hide', async () => {
+    const s = loadSettings();
+    if (s.global.overlay) { s.global.overlay.enabled = false; saveSettings(s); }
+    overlay.hide();
+    if (win) win.webContents.send('launcher://overlay-state', { visible: false });
+    return { ok: true, visible: false };
+  });
+  ipcMain.handle('overlay:toggle', async () => {
+    const visible = overlay.toggle();
+    const s = loadSettings();
+    s.global.overlay = s.global.overlay || perfOverlay.normalizeConfig(null);
+    s.global.overlay.enabled = visible;
+    saveSettings(s);
+    return { ok: true, visible };
+  });
+  ipcMain.handle('overlay:status', async () => ({ ok: true, visible: overlay.isVisible() }));
+  ipcMain.handle('overlay:getConfig', async () => perfOverlay.normalizeConfig(loadSettings().global.overlay));
+  ipcMain.handle('overlay:setConfig', async (_, cfg) => {
+    const s = loadSettings();
+    s.global.overlay = perfOverlay.normalizeConfig(cfg);
+    saveSettings(s);
+    overlay.refreshConfig();
+    return { ok: true, config: s.global.overlay };
+  });
+  app.on('before-quit', () => { try { overlay.destroy(); } catch {} });
+
   
 
   ipcMain.handle('theme:pickBackground', async () => {
@@ -4547,17 +4594,14 @@ function registerIPC() {
     catch (e) { return { ok: false, error: e.message }; }
   }));
 
-  ipcMain.handle('hub:joinGame', async (_, payload) => {
-    let prep = null;
+  const spawnIntoAddress = async (address, versionId) => {
     const launchedElsewhere = launching;
     try {
-      const address = payload && payload.address;
       if (!address || !/^\d+\.\d+\.\d+\.\d+:\d+$/.test(address)) {
         return { ok: false, error: '联机地址无效' };
       }
-      const versionId = (payload && payload.versionId) || loadSettings().selectedVersionId;
       if (!versionId) return { ok: false, error: '请先选择游戏版本' };
-      prep = await prepareLaunch(versionId, (line) => { if (win) win.webContents.send('launcher://game-log', line); },
+      const prep = await prepareLaunch(versionId, (line) => { if (win) win.webContents.send('launcher://game-log', line); },
         { serverAddress: address });
       const proc = spawn(prep.javaCmd, prep.finalArgs, { cwd: prep.cmd.gameDir, env: prep.env, detached: false });
       gameProc = proc;
@@ -4570,6 +4614,23 @@ function registerIPC() {
       if (!launchedElsewhere) launching = false;
       return { ok: false, error: e.message };
     }
+  };
+
+  ipcMain.handle('hub:joinGame', async (_, payload) => {
+    const address = payload && payload.address;
+    const versionId = (payload && payload.versionId) || loadSettings().selectedVersionId;
+    return await spawnIntoAddress(address, versionId);
+  });
+
+  ipcMain.handle('hub:quickJoin', async (_, payload) => {
+    const code = payload && payload.code;
+    const versionId = (payload && payload.versionId) || loadSettings().selectedVersionId;
+    if (!versionId) return { ok: false, error: '请先选择游戏版本', stage: 'version' };
+    const joined = await hubP2p.runOp(() => hubP2p.join({ code, playerName: payload && payload.playerName }));
+    if (!joined || !joined.ok) return { ok: false, error: (joined && joined.error) || '加入枢纽失败', stage: 'join' };
+    const launched = await spawnIntoAddress(joined.address, versionId);
+    if (!launched.ok) return { ok: false, error: launched.error, stage: 'launch', code: joined.code, address: joined.address };
+    return { ok: true, code: joined.code, address: joined.address, versionId };
   });
 
   
@@ -5449,14 +5510,14 @@ function registerIPC() {
     }
   });
 
-  ipcMain.handle('crash:fix', async (_, fix) => {
+  const applyOneCrashFix = async (fix) => {
     try {
       const f = fix || {};
       const s = loadSettings();
       if (f.patch) {
         const r = crashFix.applySettingsPatch(s, f.patch);
         saveSettings(r.settings);
-        return { ok: true, applied: r.changed, message: f.label || '设置已更新' };
+        return { ok: true, kind: f.kind, applied: r.changed, message: f.label || '设置已更新' };
       }
       switch (f.kind) {
         case 'addJvmArg': {
@@ -5466,31 +5527,31 @@ function registerIPC() {
             s.global.jvmArgs = args.join(' ');
             saveSettings(s);
           }
-          return { ok: true, applied: ['jvmArgs'], message: f.label || 'JVM 参数已追加' };
+          return { ok: true, kind: f.kind, applied: ['jvmArgs'], message: f.label || 'JVM 参数已追加' };
         }
         case 'disableMod': {
           const modsDir = path.join(currentGameDir(), 'mods');
           const key = String(f.target || 'optifine').toLowerCase();
           const hit = modUpdater.scanMods(modsDir).filter((m) =>
             !m.disabled && (`${m.fileName} ${m.id} ${m.name}`.toLowerCase().includes(key)));
-          let n = 0;
+          const renamed = [];
           for (const m of hit) {
             const from = path.join(modsDir, m.fileName);
             const to = from + '.disabled';
-            if (!exists(to)) { fs.renameSync(from, to); n++; }
+            if (!exists(to)) { fs.renameSync(from, to); renamed.push({ from, to }); }
           }
-          return { ok: true, applied: [`disabled:${n}`], message: `已禁用 ${n} 个匹配模组（可手动改回 .jar 恢复）`, count: n };
+          return { ok: true, kind: f.kind, applied: [`disabled:${renamed.length}`], renamed, message: `已禁用 ${renamed.length} 个匹配模组（可手动改回 .jar 恢复）`, count: renamed.length };
         }
         case 'backupWorld': {
           const gameDir = currentGameDir();
           const worlds = savesDetail.listWorldsDetail(gameDir);
-          if (!worlds.length) return { ok: true, applied: [], message: '没有可备份的世界' };
+          if (!worlds.length) return { ok: true, kind: f.kind, applied: [], message: '没有可备份的世界' };
           const r = savesDetail.backupWorld(worlds[0].dir, gameDir);
-          return { ok: true, applied: [r.name], message: `已备份「${worlds[0].name}」→ ${r.name}` };
+          return { ok: true, kind: f.kind, applied: [r.name], message: `已备份「${worlds[0].name}」→ ${r.name}` };
         }
         case 'openGameDir':
           shell.openPath(currentGameDir());
-          return { ok: true, applied: [], message: '已打开游戏目录' };
+          return { ok: true, kind: f.kind, applied: [], message: '已打开游戏目录' };
         case 'scanDuplicates': {
           const mods = modUpdater.scanMods(path.join(currentGameDir(), 'mods'));
           const seen = new Map();
@@ -5499,17 +5560,55 @@ function registerIPC() {
             const k = (m.id || m.fileName.replace(/[-_]?v?[\d.]+.*\.jar$/i, '')).toLowerCase();
             if (seen.has(k)) dup.push([seen.get(k), m.fileName]); else seen.set(k, m.fileName);
           }
-          return { ok: true, applied: [], message: dup.length ? `发现 ${dup.length} 组疑似重复模组` : '未发现重复模组', duplicates: dup };
+          return { ok: true, kind: f.kind, applied: [], message: dup.length ? `发现 ${dup.length} 组疑似重复模组` : '未发现重复模组', duplicates: dup };
         }
         case 'scanDependencies':
         case 'scanMods':
         case 'checkUpdates':
         case 'pickJava':
         case 'relogin':
-          return { ok: true, applied: [], navigate: f.kind, message: f.label || '请在对应页面操作' };
+          return { ok: true, kind: f.kind, applied: [], navigate: f.kind, message: f.label || '请在对应页面操作' };
         default:
-          return { ok: false, error: '未知修复动作' };
+          return { ok: false, kind: f.kind, error: '未知修复动作' };
       }
+    } catch (e) { return { ok: false, kind: fix && fix.kind, error: e.message }; }
+  };
+
+  ipcMain.handle('crash:fix', async (_, fix) => await applyOneCrashFix(fix));
+
+  ipcMain.handle('crash:autoFix', async (_, payload) => {
+    try {
+      const fixes = (payload && payload.fixes) || [];
+      const plan = crashAutoFix.planFixes(fixes);
+      if (!plan.auto.length) return { ok: false, error: '没有可自动执行的修复项', plan };
+      const before = JSON.parse(JSON.stringify(loadSettings().global));
+      const results = [];
+      for (const fix of plan.auto) {
+        const r = await applyOneCrashFix(fix);
+        results.push({ label: fix.label || fix.kind, ...r });
+      }
+      const snapshotPath = path.join(paths().launcher, 'ai-backups', `autofix-${Date.now()}.json`);
+      ensureDir(path.dirname(snapshotPath));
+      fs.writeFileSync(snapshotPath, JSON.stringify({ ts: Date.now(), before }, null, 2));
+      return {
+        ok: results.some((r) => r.ok),
+        results,
+        summary: crashAutoFix.summarize(results),
+        snapshotPath,
+        manual: plan.manual.map((f) => f.label || f.kind),
+      };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('crash:autoFixRollback', async (_, payload) => {
+    try {
+      const p = payload && payload.snapshotPath;
+      if (!p || !path.isAbsolute(p) || !exists(p)) return { ok: false, error: '回滚快照不存在' };
+      const snap = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const s = loadSettings();
+      s.global = { ...s.global, ...(snap.before || {}) };
+      saveSettings(s);
+      return { ok: true, message: '设置已回滚到修复前' };
     } catch (e) { return { ok: false, error: e.message }; }
   });
 
@@ -5831,30 +5930,53 @@ function registerIPC() {
     return { ok: true, view: gameConfig.view((payload && payload.text) || '') };
   });
 
+  const buildModDepsAdapter = () => {
+    const AdmZip = require('adm-zip');
+    return {
+      listMods: (d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() || /\.jar$/i.test(e.name)).map((e) => {
+        const full = path.join(d, e.name);
+        let size = 0;
+        try { size = fs.statSync(full).size; } catch (_) {}
+        return { name: e.name, path: full, isDir: e.isDirectory(), size };
+      }),
+      exists: (f) => fs.existsSync(f),
+      readText: (f) => fs.readFileSync(f, 'utf8'),
+      readZipEntry: (jar, entry) => {
+        try {
+          const zip = new AdmZip(jar);
+          const e = zip.getEntry(entry);
+          return e ? e.getData().toString('utf8') : null;
+        } catch (_) { return null; }
+      },
+    };
+  };
+
   ipcMain.handle('mods:depsAnalyze', async (_, payload) => {
     try {
       const p = paths();
       const dir = (payload && payload.dir) || path.join(p.root, 'mods');
       if (!fs.existsSync(dir)) return { ok: true, total: 0, mods: [], missing: [], conflicts: [], duplicates: [], healthy: true, empty: true };
-      const AdmZip = require('adm-zip');
-      const deps = {
-        listMods: (d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() || /\.jar$/i.test(e.name)).map((e) => {
-          const full = path.join(d, e.name);
-          let size = 0;
-          try { size = fs.statSync(full).size; } catch (_) {}
-          return { name: e.name, path: full, isDir: e.isDirectory(), size };
-        }),
-        exists: (f) => fs.existsSync(f),
-        readText: (f) => fs.readFileSync(f, 'utf8'),
-        readZipEntry: (jar, entry) => {
-          try {
-            const zip = new AdmZip(jar);
-            const e = zip.getEntry(entry);
-            return e ? e.getData().toString('utf8') : null;
-          } catch (_) { return null; }
-        },
-      };
-      return modDeps.analyze(dir, deps);
+      return modDeps.analyze(dir, buildModDepsAdapter());
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('mods:conflictPlan', async (_, payload) => {
+    try {
+      const dir = (payload && payload.dir) || path.join(currentGameDir(), 'mods');
+      if (!fs.existsSync(dir)) return { ok: true, healthy: true, disable: [], download: [], unresolved: [], counts: { disable: 0, download: 0, unresolved: 0 } };
+      const analysis = modDeps.analyze(dir, buildModDepsAdapter());
+      const mods = modUpdater.scanMods(dir).map((m) => ({ name: m.name, id: m.id, fileName: m.fileName }));
+      return modConflictFix.buildPlan(analysis, mods);
+    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
+
+  ipcMain.handle('mods:conflictApply', async (_, payload) => {
+    try {
+      const dir = (payload && payload.dir) || path.join(currentGameDir(), 'mods');
+      const files = (payload && Array.isArray(payload.files)) ? payload.files : [];
+      if (!files.length) return { ok: false, error: '没有要禁用的模组' };
+      const results = modsManager.batch(dir, files, 'disable');
+      return { ok: results.some((r) => r.ok), results, summary: modConflictFix.summarize(results) };
     } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   });
 

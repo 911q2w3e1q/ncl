@@ -37,6 +37,9 @@ const UNIT = [
   'download-proxy-test.js',
   'ui-wire-test.js',
   'instance-import-test.js',
+  'perf-overlay-test.js',
+  'crash-autofix-test.js',
+  'mod-conflict-fix-test.js',
   'parity-test.js',
 ];
 

@@ -18,6 +18,7 @@ const INVOKE_CHANNELS = new Set([
   'game:launch', 'game:stop', 'game:integrityCheck', 'game:integrityCancel',
   'mem:status', 'mem:scan', 'mem:optimize', 'mem:clean',
   'monitor:snapshot', 'monitor:kill', 'monitor:reset',
+  'overlay:show', 'overlay:hide', 'overlay:toggle', 'overlay:status', 'overlay:getConfig', 'overlay:setConfig',
   'ai:getConfig', 'ai:setConfig', 'ai:test', 'ai:analyze', 'ai:applyActions', 'ai:rollback',
   'ai:localModels', 'ai:localDownload', 'ai:localRemove', 'ai:localReady',
   'download:search', 'download:detail', 'download:install', 'content:importFile', 'content:importPath',
@@ -32,13 +33,14 @@ const INVOKE_CHANNELS = new Set([
   'taowa:status', 'taowa:stop', 'taowa:joinGame',
   'hub:binInfo', 'hub:setBinDir', 'hub:genCode', 'hub:checkCode',
   'hub:host', 'hub:setHostPort', 'hub:scanHostPort', 'hub:join',
-  'hub:status', 'hub:stop', 'hub:joinGame',
+  'hub:status', 'hub:stop', 'hub:joinGame', 'hub:quickJoin',
   'updater:check', 'updater:download', 'updater:apply',
   'instance:list', 'instance:switch', 'instance:create', 'instance:rename', 'instance:delete', 'instance:openDir',
   'instance:pickRoot', 'instance:scanImport', 'instance:import',
   'shell:openPath', 'shell:openExternal', 'web:openInternal', 'web:closeInternal',
   'mods:scan', 'mods:checkUpdates', 'mods:update',
   'crash:diagnose', 'crash:rules', 'crash:fix',
+  'crash:autoFix', 'crash:autoFixRollback',
   'template:groups', 'template:export', 'template:import',
   'saves:detail', 'saves:backups', 'saves:backup', 'saves:restore',
   'crash:parse', 'deps:advisory', 'deps:launchCheck', 'download:sources',
@@ -50,7 +52,7 @@ const INVOKE_CHANNELS = new Set([
   'modmgr:add', 'modmgr:addPaths', 'modmgr:openFolder', 'modmgr:updateDisableOld',
   'saves:export',
   'cfg:optionsPath', 'cfg:readOptions', 'cfg:writeOptions', 'cfg:optionsPreset', 'cfg:parseOptions',
-  'mods:depsAnalyze',
+  'mods:depsAnalyze', 'mods:conflictPlan', 'mods:conflictApply',
   'saves:insight',
   'backup:export', 'backup:validate', 'backup:import',
   'launch:preview',
@@ -68,7 +70,7 @@ const INVOKE_CHANNELS = new Set([
   'world:analyze', 'world:previewSlim', 'world:apply', 'world:pickOutput', 'world:detectMods',
   'window:minimize', 'window:maximize', 'window:close',
 ]);
-const EVENT_CHANNELS = new Set(['launcher://progress', 'launcher://log', 'launcher://game-log', 'launcher://game-exit', 'launcher://dl-progress', 'launcher://ms-code', 'launcher://ms-password-status', 'launcher://up-progress', 'launcher://up-available', 'launcher://ai-analysis', 'launcher://game-crashed', 'launcher://ai-local-progress', 'launcher://assets-progress', 'launcher://dep-check', 'launcher://integrity-progress']);
+const EVENT_CHANNELS = new Set(['launcher://progress', 'launcher://log', 'launcher://game-log', 'launcher://game-exit', 'launcher://dl-progress', 'launcher://ms-code', 'launcher://ms-password-status', 'launcher://up-progress', 'launcher://up-available', 'launcher://ai-analysis', 'launcher://game-crashed', 'launcher://ai-local-progress', 'launcher://assets-progress', 'launcher://dep-check', 'launcher://integrity-progress', 'launcher://overlay-state', 'perf-overlay:data', 'perf-overlay:config']);
 
 contextBridge.exposeInMainWorld('cube', {
   invoke(channel, ...args) {
