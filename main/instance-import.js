@@ -44,10 +44,12 @@ function parsePack(json) {
 function loaderVersionId(mc, loader) {
   if (!mc || !loader || !loader.kind) return '';
   const v = loader.version;
-  if (loader.kind === 'fabric' && v) return `fabric-loader-${v}-${mc}`;
-  if (loader.kind === 'forge' && v) return `${mc}-forge-${v}`;
-  if (loader.kind === 'neoforge' && v) return `${mc}-neoforge-${v}`;
-  if (loader.kind === 'quilt' && v) return `quilt-loader-${v}-${mc}`;
+  if (!v) return '';
+  if (loader.kind === 'fabric' || loader.kind === 'legacyfabric') return `fabric-loader-${v}-${mc}`;
+  if (loader.kind === 'forge') return `${mc}-forge-${v}`;
+  if (loader.kind === 'neoforge') return `${mc}-neoforge-${v}`;
+  if (loader.kind === 'quilt') return `quilt-loader-${v}-${mc}`;
+  if (loader.kind === 'liteloader') return `liteloader-${v}-${mc}`;
   return '';
 }
 
@@ -58,8 +60,10 @@ function gameDirOf(instanceDir, cfg, fs) {
   candidates.push('.minecraft');
   const fsm = fs || require('fs');
   const path = require('path');
+  const base = path.resolve(instanceDir);
   for (const c of candidates) {
-    const p = path.isAbsolute(c) ? c : path.join(instanceDir, c);
+    const p = path.isAbsolute(c) ? path.resolve(c) : path.resolve(base, c);
+    if (p !== base && !p.startsWith(base + path.sep)) continue;
     try { if (fsm.existsSync(p) && fsm.statSync(p).isDirectory()) return p; } catch {}
   }
   return path.join(instanceDir, '.minecraft');

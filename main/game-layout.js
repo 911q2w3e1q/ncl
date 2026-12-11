@@ -168,7 +168,7 @@ function resolveVersionGameDir({ versionBase, root, isolation }) {
 
 function resolvePackGameRoot(perVersion, versionId) {
   const per = (perVersion && perVersion[versionId]) || {};
-  const g = per.packGameRoot;
+  const g = per.packGameRoot || per.gameRoot;
   return (typeof g === 'string' && path.isAbsolute(g)) ? g : '';
 }
 

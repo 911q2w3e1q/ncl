@@ -48,7 +48,34 @@ function main() {
   ok('loaderVersionId 各加载器版本 ID 格式', () => {
     assert.equal(m.loaderVersionId('1.20.1', { kind: 'fabric', version: '0.15.11' }), 'fabric-loader-0.15.11-1.20.1');
     assert.equal(m.loaderVersionId('1.20.1', { kind: 'forge', version: '47.2.0' }), '1.20.1-forge-47.2.0');
+    assert.equal(m.loaderVersionId('1.21.1', { kind: 'neoforge', version: '21.1.72' }), '1.21.1-neoforge-21.1.72');
+    assert.equal(m.loaderVersionId('1.20.4', { kind: 'quilt', version: '0.26.0' }), 'quilt-loader-0.26.0-1.20.4');
     assert.equal(m.loaderVersionId('', { kind: 'fabric', version: 'x' }), '');
+  });
+
+  ok('loaderVersionId 覆盖 LiteLoader / LegacyFabric（45-01）', () => {
+    assert.equal(m.loaderVersionId('1.12.2', { kind: 'liteloader', version: '05_13' }), 'liteloader-05_13-1.12.2');
+    assert.equal(m.loaderVersionId('1.12.2', { kind: 'legacyfabric', version: '0.14.24' }), 'fabric-loader-0.14.24-1.12.2');
+    assert.notEqual(m.loaderVersionId('1.12.2', { kind: 'liteloader', version: '05_13' }), '');
+    assert.notEqual(m.loaderVersionId('1.12.2', { kind: 'legacyfabric', version: '0.14.24' }), '');
+  });
+
+  ok('parsePack 识别 LiteLoader / LegacyFabric UID', () => {
+    assert.equal(m.parsePack({ components: [{ uid: 'net.minecraft', version: '1.12.2' }, { uid: 'com.mumfrey.liteloader', version: '05_13' }] }).loader.kind, 'liteloader');
+    assert.equal(m.parsePack({ components: [{ uid: 'net.minecraft', version: '1.12.2' }, { uid: 'net.legacyfabric.fabric', version: '0.14.24' }] }).loader.kind, 'legacyfabric');
+  });
+
+  ok('gameDirOf 拒绝越界 CoreDir，回退实例内 .minecraft（45-03）', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ncl-mmc-bound-'));
+    const inst = path.join(root, 'MyPack');
+    fs.mkdirSync(path.join(inst, '.minecraft'), { recursive: true });
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside, { recursive: true });
+    const p1 = m.gameDirOf(inst, { CoreDir: path.relative(inst, outside) });
+    const p2 = m.gameDirOf(inst, { CoreDir: path.join('..', '..', '..') });
+    assert.equal(p1, path.join(inst, '.minecraft'));
+    assert.equal(p2, path.join(inst, '.minecraft'));
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   ok('scanDir 扫描真实 MultiMC 目录结构', () => {

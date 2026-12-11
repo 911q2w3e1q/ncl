@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 
 const {
-  isPclDirectory, detectLayout, resolveVersionGameDir, migrateLegacyGameDir,
+  isPclDirectory, detectLayout, resolveVersionGameDir, resolvePackGameRoot, migrateLegacyGameDir,
   pruneEmptyLegacyLayers, isEmptyTree,
 } = require('../main/game-layout.js');
 
@@ -230,6 +230,25 @@ t('PCL2 官方布局：识别为 PCL 且未开隔离也能读到模组与存档'
   assert.strictEqual(got, vdir, '未指向版本目录');
   assert.ok(fs.existsSync(path.join(got, 'mods', 'jei.jar')), '模组不可见');
   assert.ok(fs.existsSync(path.join(got, 'saves', '我的世界', 'level.dat')), '存档不可见');
+});
+
+console.log('\n=== 整合包游戏目录（packGameRoot / 老键 gameRoot）===');
+t('resolvePackGameRoot 读取新键 packGameRoot', () => {
+  const abs = path.join(os.tmpdir(), 'ncl-pack-new');
+  assert.strictEqual(resolvePackGameRoot({ '1.20.1': { packGameRoot: abs, isolation: true } }, '1.20.1'), abs);
+});
+t('resolvePackGameRoot 兼容老键 gameRoot（45-02）', () => {
+  const abs = path.join(os.tmpdir(), 'ncl-pack-old');
+  assert.strictEqual(resolvePackGameRoot({ 'fabric-loader-1.20.1': { gameRoot: abs, isolation: true } }, 'fabric-loader-1.20.1'), abs);
+});
+t('新键优先于老键', () => {
+  const a = path.join(os.tmpdir(), 'pack-new');
+  const b = path.join(os.tmpdir(), 'pack-old');
+  assert.strictEqual(resolvePackGameRoot({ v: { packGameRoot: a, gameRoot: b } }, 'v'), a);
+});
+t('相对路径与缺失键返回空', () => {
+  assert.strictEqual(resolvePackGameRoot({ v: { gameRoot: 'relative/path' } }, 'v'), '');
+  assert.strictEqual(resolvePackGameRoot({}, 'missing'), '');
 });
 
 console.log(`\n结果：${passed} 通过, ${failed} 失败`);
