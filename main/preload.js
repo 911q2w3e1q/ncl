@@ -67,6 +67,7 @@ const INVOKE_CHANNELS = new Set([
   'home:get', 'home:save', 'home:reset',
   'flags:get', 'flags:set',
   'help:list', 'help:get', 'help:search',
+  'mcutil:tools', 'mcutil:run',
   'world:analyze', 'world:previewSlim', 'world:apply', 'world:pickOutput', 'world:detectMods',
   'window:minimize', 'window:maximize', 'window:close',
 ]);

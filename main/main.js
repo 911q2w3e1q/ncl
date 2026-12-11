@@ -68,6 +68,7 @@ const skinLibrary = require('./skin-library');
 const homeEditor = require('./home-editor');
 const featureFlags = require('./feature-flags');
 const helpLibrary = require('./help-library');
+const mcToolkit = require('./mc-toolkit');
 const worldEditor = require('./world-editor');
 const modContent = require('./mod-content');
 
@@ -6372,6 +6373,63 @@ function registerIPC() {
     return a ? { ok: true, article: a } : { ok: false, error: '文章不存在' };
   });
   ipcMain.handle('help:search', async (_, q) => ({ ok: true, articles: helpLibrary.search(q) }));
+
+  ipcMain.handle('mcutil:tools', async () => ({ ok: true, tools: mcToolkit.TOOLS }));
+  ipcMain.handle('mcutil:run', async (_, key, args) => {
+    try {
+      const a = args || {};
+      const R = (v) => ({ ok: true, result: v });
+      switch (key) {
+        case 'randSeed': return R(mcToolkit.randSeed());
+        case 'seedFromText': return R(mcToolkit.seedFromText(a.text));
+        case 'coord': {
+          const mode = a.mode || 'ow2nether';
+          if (mode === 'nether2ow') return R(mcToolkit.netherToOverworld(a.x, a.z));
+          if (mode === 'chunk') return R(mcToolkit.toChunk(a.x, a.z));
+          if (mode === 'region') return R(mcToolkit.toRegion(a.x, a.z));
+          if (mode === 'dist2d') return R({ distance: mcToolkit.distance2d(a.x1, a.z1, a.x2, a.z2) });
+          if (mode === 'dist3d') return R({ distance: mcToolkit.distance3d(a.x1, a.y1, a.z1, a.x2, a.y2, a.z2) });
+          return R(mcToolkit.overworldToNether(a.x, a.z));
+        }
+        case 'tick': {
+          const mode = a.mode || 'toTicks';
+          if (mode === 'toDuration') return R(mcToolkit.durationFromTicks(a.ticks));
+          if (mode === 'toClock') return R({ clock: mcToolkit.ticksToMcClock(a.ticks) });
+          return R({ ticks: mcToolkit.ticksFromDuration(a.days, a.hours, a.minutes, a.seconds) });
+        }
+        case 'xp': {
+          const mode = a.mode || 'levelToXp';
+          if (mode === 'xpToLevel') return R({ level: mcToolkit.xpToLevel(a.xp) });
+          return R({ xp: mcToolkit.levelToXp(a.level) });
+        }
+        case 'color': {
+          const mode = a.mode || 'toSection';
+          return R({ text: mode === 'toColor' ? mcToolkit.sectionToColor(a.text) : mcToolkit.colorToSection(a.text) });
+        }
+        case 'server': return R(mcToolkit.parseServerAddress(a.address));
+        case 'version': return R({ result: mcToolkit.compareVersion(a.a, a.b), label: mcToolkit.compareVersion(a.a, a.b) > 0 ? `${a.a} 更新` : mcToolkit.compareVersion(a.a, a.b) < 0 ? `${a.b} 更新` : '相等' });
+        case 'base64': {
+          const mode = a.mode || 'encode';
+          return R({ text: mode === 'decode' ? mcToolkit.base64Decode(a.text) : mcToolkit.base64Encode(a.text) });
+        }
+        case 'hash': return R({ hash: mcToolkit.hashText(a.text, a.algo) });
+        case 'jvm': return R(mcToolkit.jvmMemoryAdvice(a.gb));
+        case 'exitcode': return R(mcToolkit.explainExitCode(a.code));
+        case 'uuid': {
+          const n = Math.min(100, Math.max(1, Number(a.count) || 1));
+          const list = [];
+          for (let i = 0; i < n; i++) list.push(mcToolkit.newUuid());
+          return R({ uuid: list[0], list });
+        }
+        case 'bytes': {
+          const mode = a.mode || 'format';
+          if (mode === 'parse') return R({ bytes: mcToolkit.parseBytes(a.text) });
+          return R({ text: mcToolkit.formatBytes(a.bytes) });
+        }
+        default: return { ok: false, error: '未知工具: ' + key };
+      }
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
 
   ipcMain.handle('window:minimize', () => win && win.minimize());
   ipcMain.handle('window:maximize', () => { if (win) win.isMaximized() ? win.unmaximize() : win.maximize(); });

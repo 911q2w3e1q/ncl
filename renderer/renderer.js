@@ -6865,6 +6865,124 @@ function mockNbtDiff(a, b) {
 })();
 
 
+(function initMcToolbox() {
+  const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const body = () => document.getElementById('tool-panel-body');
+  const title = () => document.getElementById('tool-panel-title');
+  let TOOLS = [];
+  let active = '';
+
+  const form = {
+    randSeed: () => `<div class="tool-row"><button class="btn" data-act="run">生成种子</button></div>`,
+    seedFromText: () => `<div class="tool-row"><label>文字</label><input class="tool-input" data-f="text" placeholder="输入任意文字" /></div><div class="tool-row"><button class="btn" data-act="run">转换</button></div>`,
+    coord: () => `<div class="tool-row"><label>换算方式</label><select class="tool-input" data-f="mode"><option value="ow2nether">主世界→地狱</option><option value="nether2ow">地狱→主世界</option><option value="chunk">坐标→区块</option><option value="region">坐标→区域文件</option><option value="dist2d">二维距离</option><option value="dist3d">三维距离</option></select></div><div class="tool-row" data-cond="pair"><label>X / Z</label><input class="tool-input" data-f="x" placeholder="X" /><input class="tool-input" data-f="z" placeholder="Z" /></div><div class="tool-row" data-cond="dist" hidden><label>起点</label><input class="tool-input" data-f="x1" placeholder="X1" /><input class="tool-input" data-f="y1" placeholder="Y1" /><input class="tool-input" data-f="z1" placeholder="Z1" /></div><div class="tool-row" data-cond="dist" hidden><label>终点</label><input class="tool-input" data-f="x2" placeholder="X2" /><input class="tool-input" data-f="y2" placeholder="Y2" /><input class="tool-input" data-f="z2" placeholder="Z2" /></div><div class="tool-row"><button class="btn" data-act="run">计算</button></div>`,
+    tick: () => `<div class="tool-row"><label>换算方式</label><select class="tool-input" data-f="mode"><option value="toTicks">时长→Tick</option><option value="toDuration">Tick→时长</option><option value="toClock">Tick→MC时钟</option></select></div><div class="tool-row" data-cond="dur"><label>天/时/分/秒</label><input class="tool-input" data-f="days" placeholder="天" /><input class="tool-input" data-f="hours" placeholder="时" /><input class="tool-input" data-f="minutes" placeholder="分" /><input class="tool-input" data-f="seconds" placeholder="秒" /></div><div class="tool-row" data-cond="ticks" hidden><label>Tick 数</label><input class="tool-input" data-f="ticks" placeholder="如 24000" /></div><div class="tool-row"><button class="btn" data-act="run">计算</button></div>`,
+    xp: () => `<div class="tool-row"><label>换算方式</label><select class="tool-input" data-f="mode"><option value="levelToXp">等级→经验</option><option value="xpToLevel">经验→等级</option></select></div><div class="tool-row"><label>数值</label><input class="tool-input" data-f="level" placeholder="等级" /><input class="tool-input" data-f="xp" placeholder="经验" hidden /></div><div class="tool-row"><button class="btn" data-act="run">计算</button></div>`,
+    color: () => `<div class="tool-row"><label>换算方式</label><select class="tool-input" data-f="mode"><option value="toSection">& → §</option><option value="toColor">§ → &</option></select></div><div class="tool-row"><label>文本</label><input class="tool-input" data-f="text" placeholder="&c红色 &l粗体" /></div><div class="tool-row"><button class="btn" data-act="run">转换</button></div>`,
+    server: () => `<div class="tool-row"><label>地址</label><input class="tool-input" data-f="address" placeholder="mc.example.com:25565" /></div><div class="tool-row"><button class="btn" data-act="run">解析</button></div>`,
+    version: () => `<div class="tool-row"><label>版本 A / B</label><input class="tool-input" data-f="a" placeholder="1.20.1" /><input class="tool-input" data-f="b" placeholder="1.20" /></div><div class="tool-row"><button class="btn" data-act="run">比较</button></div>`,
+    base64: () => `<div class="tool-row"><label>方式</label><select class="tool-input" data-f="mode"><option value="encode">编码</option><option value="decode">解码</option></select></div><div class="tool-row"><label>文本</label><textarea class="tool-input" data-f="text" rows="3" placeholder="输入文本"></textarea></div><div class="tool-row"><button class="btn" data-act="run">执行</button></div>`,
+    hash: () => `<div class="tool-row"><label>算法</label><select class="tool-input" data-f="algo"><option value="sha256">SHA256</option><option value="sha1">SHA1</option><option value="md5">MD5</option></select></div><div class="tool-row"><label>文本</label><textarea class="tool-input" data-f="text" rows="3" placeholder="输入文本"></textarea></div><div class="tool-row"><button class="btn" data-act="run">计算摘要</button></div>`,
+    jvm: () => `<div class="tool-row"><label>物理内存(GB)</label><input class="tool-input" data-f="gb" placeholder="16" /></div><div class="tool-row"><button class="btn" data-act="run">生成建议</button></div>`,
+    exitcode: () => `<div class="tool-row"><label>退出码</label><input class="tool-input" data-f="code" placeholder="137" /></div><div class="tool-row"><button class="btn" data-act="run">查询</button></div>`,
+    uuid: () => `<div class="tool-row"><label>数量(1-100)</label><input class="tool-input" data-f="count" placeholder="1" /></div><div class="tool-row"><button class="btn" data-act="run">生成</button></div>`,
+    bytes: () => `<div class="tool-row"><label>方式</label><select class="tool-input" data-f="mode"><option value="parse">容量→字节</option><option value="format">字节→容量</option></select></div><div class="tool-row"><label>输入</label><input class="tool-input" data-f="text" placeholder="1.5 GB" /><input class="tool-input" data-f="bytes" placeholder="1048576" hidden /></div><div class="tool-row"><button class="btn" data-act="run">换算</button></div>`,
+  };
+
+  const reveal = (key) => {
+    const root = body();
+    const area = root.querySelector('.mcutil-result');
+    if (!area) return;
+    const modeSel = root.querySelector('[data-f="mode"]');
+    const mode = modeSel ? modeSel.value : '';
+    if (key === 'coord') {
+      const isDist = mode === 'dist2d' || mode === 'dist3d';
+      root.querySelectorAll('[data-cond="pair"]').forEach((el) => { el.hidden = isDist; });
+      root.querySelectorAll('[data-cond="dist"]').forEach((el) => { el.hidden = !isDist; });
+      const y1 = root.querySelector('[data-f="y1"]');
+      const y2 = root.querySelector('[data-f="y2"]');
+      if (y1) y1.hidden = mode !== 'dist3d';
+      if (y2) y2.hidden = mode !== 'dist3d';
+    }
+    if (key === 'tick') {
+      root.querySelectorAll('[data-cond="dur"]').forEach((el) => { el.hidden = mode !== 'toTicks'; });
+      root.querySelectorAll('[data-cond="ticks"]').forEach((el) => { el.hidden = mode === 'toTicks'; });
+    }
+    if (key === 'xp') {
+      const lvl = root.querySelector('[data-f="level"]');
+      const xp = root.querySelector('[data-f="xp"]');
+      if (lvl) lvl.hidden = mode === 'xpToLevel';
+      if (xp) xp.hidden = mode !== 'xpToLevel';
+    }
+    if (key === 'bytes') {
+      const t = root.querySelector('[data-f="text"]');
+      const b = root.querySelector('[data-f="bytes"]');
+      if (t) t.hidden = mode === 'format';
+      if (b) b.hidden = mode !== 'format';
+    }
+  };
+
+  const collect = (key) => {
+    const root = body();
+    const args = {};
+    root.querySelectorAll('[data-f]').forEach((el) => { args[el.getAttribute('data-f')] = el.value; });
+    return args;
+  };
+
+  const showResult = (r) => {
+    const area = body().querySelector('.mcutil-result');
+    if (!area) return;
+    if (!r || !r.ok) { area.innerHTML = `<div class="mcutil-out err">失败：${esc(r && r.error)}</div>`; return; }
+    const v = r.result;
+    let html = '';
+    if (v == null) html = '（空）';
+    else if (typeof v === 'string') html = esc(v);
+    else if (typeof v === 'number' || typeof v === 'boolean') html = String(v);
+    else if (Array.isArray(v)) html = v.map((x) => esc(String(x))).join('\n');
+    else html = Object.keys(v).map((k) => `<div class="mcutil-kv"><span>${esc(k)}</span><b>${esc(String(v[k]))}</b></div>`).join('');
+    area.innerHTML = `<div class="mcutil-out">${html}</div>`;
+  };
+
+  const run = async () => {
+    const btn = body().querySelector('[data-act="run"]');
+    if (btn) { btn.disabled = true; btn.textContent = '执行中…'; }
+    try {
+      const args = collect(active);
+      const r = await api('mcutil:run', active, args);
+      showResult(r);
+    } catch (e) {
+      showResult({ ok: false, error: e.message });
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = active === 'randSeed' || active === 'uuid' ? '生成' : active === 'hash' ? '计算摘要' : '执行'; }
+    }
+  };
+
+  const renderTool = (key) => {
+    active = key;
+    const t = TOOLS.find((x) => x.key === key) || { name: key, desc: '' };
+    const list = TOOLS.map((x) => `<button class="mcutil-item ${x.key === key ? 'active' : ''}" data-tool="${x.key}"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></button>`).join('');
+    title().textContent = 'MC 工具百宝箱';
+    body().innerHTML = `<div class="mcutil-wrap"><div class="mcutil-list">${list}</div><div class="mcutil-main"><div class="mcutil-head"><h3>${esc(t.name)}</h3><p>${esc(t.desc)}</p></div><div class="mcutil-form">${(form[key] || (() => ''))()}</div><div class="mcutil-result"><div class="mcutil-out hint">结果会显示在这里</div></div></div></div>`;
+    body().querySelectorAll('.mcutil-item').forEach((it) => {
+      it.onclick = () => renderTool(it.getAttribute('data-tool'));
+    });
+    body().querySelectorAll('[data-f="mode"]').forEach((sel) => { sel.onchange = () => reveal(key); });
+    const rb = body().querySelector('[data-act="run"]');
+    if (rb) rb.onclick = run;
+    reveal(key);
+  };
+
+  window.__toolLoaders = window.__toolLoaders || {};
+  window.__toolLoaders.mcutil = async () => {
+    if (!TOOLS.length) {
+      const r = await api('mcutil:tools');
+      TOOLS = (r && r.tools) || [];
+    }
+    renderTool(TOOLS[0] ? TOOLS[0].key : 'randSeed');
+  };
+})();
+
+
 (function initWorldEditor() {
   const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   const fmt = (b) => { const n = Number(b)||0; return n>=1073741824 ? (n/1073741824).toFixed(2)+' GB' : n>=1048576 ? (n/1048576).toFixed(1)+' MB' : n>=1024 ? (n/1024).toFixed(0)+' KB' : n+' B'; };

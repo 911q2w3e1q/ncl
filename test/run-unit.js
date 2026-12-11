@@ -40,6 +40,8 @@ const UNIT = [
   'perf-overlay-test.js',
   'crash-autofix-test.js',
   'mod-conflict-fix-test.js',
+  'mc-toolkit-test.js',
+  'mc-toolkit-wire-test.js',
   'parity-test.js',
 ];
 
