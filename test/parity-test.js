@@ -189,9 +189,26 @@ async function main() {
   });
   await ok('42-04 整合包隔离实例 gameRoot 绑定启动目录', () => {
     const src = read('main/main.js');
-    const occurrences = src.split('gameRoot: target.gameDir, isolation: true').length - 1;
-    assert.ok(occurrences >= 2, 'CF 与 Modrinth 两条路径均绑定 gameRoot（实际 ' + occurrences + ' 处）');
-    assert.ok(src.includes('if (vs.gameRoot && path.isAbsolute(vs.gameRoot)) return vs.gameRoot;'), '启动目录解析优先用实例 gameRoot');
+    const binds = src.split('bindPackGameRoot(boundVersion, target.gameDir, target.id)').length - 1;
+    assert.ok(binds >= 2, 'CF 与 Modrinth 两条路径均绑定 packGameRoot（实际 ' + binds + ' 处）');
+    assert.ok(src.includes('gameLayout.resolvePackGameRoot(settings && settings.perVersion, versionId)'), '启动目录解析只读 perVersion 专用键');
+  });
+  await ok('43-01 隔离不被全局 gameRoot 绕过（只读 perVersion 专用键）', () => {
+    const gl = require('../main/game-layout.js');
+    const src = read('main/main.js');
+    assert.ok(!src.includes('if (vs.gameRoot && path.isAbsolute(vs.gameRoot)) return vs.gameRoot;'), '已移除读合并 vs.gameRoot 的回归行');
+    assert.ok(src.includes('gameLayout.resolvePackGameRoot(settings && settings.perVersion, versionId)'), '启动目录只读 perVersion 专用键');
+    const globalOnly = { global: { gameRoot: '/games/.minecraft' }, perVersion: {} };
+    assert.equal(gl.resolvePackGameRoot(globalOnly.perVersion, '1.20.1'), '', '仅全局 gameRoot 时不覆盖隔离目录');
+    const packed = { perVersion: { 'fabric-1.20.1': { packGameRoot: '/packs/A' } } };
+    assert.equal(gl.resolvePackGameRoot(packed.perVersion, 'fabric-1.20.1'), '/packs/A', '整合包专用键生效');
+    assert.equal(gl.resolvePackGameRoot(packed.perVersion, '1.20.1'), '', '普通版本不误伤');
+  });
+  await ok('43-02 共享加载器版本不被后写覆盖（owner 保护 + 实例 gameRoot 优先）', () => {
+    const src = read('main/main.js');
+    assert.ok(src.includes('prev.packGameRootOwner !== instanceId) return'), '已被其他实例占用时不覆盖');
+    assert.ok(src.includes('curInst.versionId === versionId && curInst.gameRoot'), '启动时优先用当前实例的 gameRoot');
+    assert.ok(src.includes('buildLaunchCommand(versionId, account, settings, launchOptions, curInst)'), 'prepareLaunch 传入当前实例');
   });
 
   console.log('\n通过 ' + pass + ' / 失败 ' + fail);

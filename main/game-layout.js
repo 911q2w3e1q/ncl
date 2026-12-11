@@ -166,7 +166,14 @@ function resolveVersionGameDir({ versionBase, root, isolation }) {
   return root;
 }
 
+function resolvePackGameRoot(perVersion, versionId) {
+  const per = (perVersion && perVersion[versionId]) || {};
+  const g = per.packGameRoot;
+  return (typeof g === 'string' && path.isAbsolute(g)) ? g : '';
+}
+
 module.exports = {
+  resolvePackGameRoot,
   isExternalLayout,
   isPclDirectory,
   detectLayout,

@@ -36,7 +36,7 @@ t('加入联机不再把地址写进 perVersion 设置', () => {
 
 t('一次性地址通过 launchOptions 传到命令构建', () => {
   const src = readMain();
-  assert.ok(src.includes('function buildLaunchCommand(versionId, account, settings, launchOptions)'),
+  assert.ok(/function buildLaunchCommand\(versionId, account, settings, launchOptions[),]/.test(src),
     'buildLaunchCommand 未接收 launchOptions');
   assert.ok(src.includes('joinServer.resolveServerAddress(vs, launchOptions'), '未用 join-server 解析地址');
   assert.ok(src.includes('async function prepareLaunch(versionId, onLog, launchOptions)'), 'prepareLaunch 未接收 launchOptions');

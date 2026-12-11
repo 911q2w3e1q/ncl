@@ -1199,7 +1199,8 @@ function mcSupportsGraphicsBackend(versionId) {
 function resolveVersionGameDir(versionId, settings) {
   const P = paths();
   const vs = versionSettings(settings, versionId);
-  if (vs.gameRoot && path.isAbsolute(vs.gameRoot)) return vs.gameRoot;
+  const packRoot = gameLayout.resolvePackGameRoot(settings && settings.perVersion, versionId);
+  if (packRoot) return packRoot;
   const base = path.join(P.versions, versionId);
   return gameLayout.resolveVersionGameDir({
     versionBase: base,
@@ -2036,12 +2037,14 @@ function ensureOptionsTxt(gameDir) {
   } catch {}
 }
 
-function buildLaunchCommand(versionId, account, settings, launchOptions) {
+function buildLaunchCommand(versionId, account, settings, launchOptions, curInst) {
   const P = paths();
   const vjson = readLocalVersionJSON(versionId);
   if (!vjson) throw new Error(`版本 ${versionId} 未安装`);
   const vs = versionSettings(settings, versionId);
-  const gameDir = resolveVersionGameDir(versionId, settings);
+  let gameDir;
+  if (curInst && curInst.versionId === versionId && curInst.gameRoot && path.isAbsolute(curInst.gameRoot)) gameDir = curInst.gameRoot;
+  else gameDir = resolveVersionGameDir(versionId, settings);
   ensureDir(gameDir);
   const nativesDir = path.join(P.versions, versionId, 'natives');
   ensureDir(nativesDir);
@@ -2299,7 +2302,7 @@ async function prepareLaunch(versionId, onLog, launchOptions) {
   account = logged;
   saveAccounts(store);
 
-  const cmd = buildLaunchCommand(versionId, account, settings, launchOptions);
+  const cmd = buildLaunchCommand(versionId, account, settings, launchOptions, curInst);
   const vs = versionSettings(settings, versionId);
   const extras = {
     envVars: vs.envVars,
@@ -2757,6 +2760,15 @@ function createModpackTarget(packName, versionId) {
   return { id, gameDir: dir, instance: inst };
 }
 
+function bindPackGameRoot(versionId, gameDir, instanceId) {
+  if (!versionId) return;
+  const ss = loadSettings();
+  const prev = (ss.perVersion && ss.perVersion[versionId]) || {};
+  if (prev.packGameRoot && prev.packGameRootOwner && prev.packGameRootOwner !== instanceId) return;
+  ss.perVersion[versionId] = { ...prev, packGameRoot: gameDir, packGameRootOwner: instanceId, isolation: true };
+  saveSettings(ss);
+}
+
 function rollbackModpackTarget(target) {
   if (!target) return;
   try { fs.rmSync(target.gameDir, { recursive: true, force: true }); } catch {}
@@ -3013,9 +3025,7 @@ async function installModpack(payload, onProgress) {
         const insts = loadInstances();
         const inst = insts.list && insts.list.find((x) => x && x.id === target.id);
         if (inst) { inst.versionId = boundVersion; saveInstances(insts); }
-        const ss = loadSettings();
-        ss.perVersion[boundVersion] = { ...(ss.perVersion[boundVersion] || {}), gameRoot: target.gameDir, isolation: true };
-        saveSettings(ss);
+        bindPackGameRoot(boundVersion, target.gameDir, target.id);
       }
       installOk = true;
       const optNote = (r && r.failedOptional > 0) ? `（${r.failedOptional} 个可选文件缺失）` : '';
@@ -3071,9 +3081,7 @@ async function installModpack(payload, onProgress) {
       const insts = loadInstances();
       const inst = insts.list && insts.list.find((x) => x && x.id === target.id);
       if (inst) { inst.versionId = boundVersion; saveInstances(insts); }
-      const ss = loadSettings();
-      ss.perVersion[boundVersion] = { ...(ss.perVersion[boundVersion] || {}), gameRoot: target.gameDir, isolation: true };
-      saveSettings(ss);
+      bindPackGameRoot(boundVersion, target.gameDir, target.id);
     }
     const files = index.files || [];
     let done = 0;
