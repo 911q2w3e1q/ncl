@@ -64,6 +64,7 @@ const modpackExport = require('./modpack-export');
 const loaderExtra = require('./loader-extra');
 const loaderInstallExtra = require('./loader-install-extra');
 const fastDownload = require('./fast-download');
+const downloadEngine = require('./download-engine');
 const skinLibrary = require('./skin-library');
 const homeEditor = require('./home-editor');
 const featureFlags = require('./feature-flags');
@@ -276,6 +277,7 @@ class InstallCancelledError extends Error {
   constructor() { super('已取消安装'); this.name = 'InstallCancelledError'; this.cancelled = true; }
 }
 
+const contentDownloadQueue = new downloadEngine.DownloadQueue(4);
 const downloadLocks = new Map();
 function acquireDownloadLock(key) {
   if (downloadLocks.has(key)) return null;
@@ -330,6 +332,8 @@ async function downloadFile(url, dest, opts = {}) {
       await fastDownload.fastDownload(sources, dest, {
         onProgress: forward, sha1, retries, timeout, threads,
         cpuCount: threads,
+        speedLimitKB: dl.speedLimit || 0,
+        resumeCheckpoint: dl.partialResume !== false,
       });
       clearPartFiles(dest);
       writePartMeta._at = 0;
@@ -4905,19 +4909,59 @@ function registerIPC() {
   });
 
   ipcMain.handle('download:install', async (_, payload) => {
-    const token = beginInstall('download');
-    try {
-      const emit = (p) => { if (win) win.webContents.send('launcher://dl-progress', p); };
-      const result = await installContent(payload, emit);
-      return { ok: true, result };
-    } catch (e) {
-      if (e && e.cancelled) {
-        if (win) win.webContents.send('launcher://dl-progress', { stage: 'cancelled', message: '已取消安装', percent: 0, speed: 0 });
-        return { ok: false, cancelled: true, error: '已取消' };
-      }
-      if (win) win.webContents.send('launcher://dl-progress', { stage: 'error', message: e.message, percent: 0 });
-      return { ok: false, error: e.message };
-    } finally { endInstall(token); }
+    const p = payload || {};
+    const taskId = String(p.taskId || ('dl-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)));
+    const emit = (prog) => { if (win) win.webContents.send('launcher://dl-progress', prog); };
+    const enqueued = contentDownloadQueue.enqueue(taskId, async (ctx) => {
+      const token = beginInstall('download');
+      const bindCancel = () => {
+        if (ctx.signal.cancelRequested) {
+          token.cancelled = true;
+          try { token.ac.abort(); } catch (_) {}
+        } else if (ctx.signal.pauseRequested) {
+          setTimeout(bindCancel, 50);
+        }
+      };
+      bindCancel();
+      try {
+        const result = await installContent(p, (prog) => emit(prog));
+        return { ok: true, result, taskId };
+      } catch (e) {
+        if (e && e.cancelled) {
+          emit({ stage: 'cancelled', message: '已取消安装', percent: 0, speed: 0 });
+          return { ok: false, cancelled: true, error: '已取消', taskId };
+        }
+        emit({ stage: 'error', message: e.message, percent: 0 });
+        return { ok: false, error: e.message, taskId };
+      } finally { endInstall(token); }
+    });
+    if (!enqueued) return { ok: false, error: '任务 ID 已存在', taskId };
+    emit({ stage: 'queued', message: '任务已排队', taskId });
+    return await new Promise((resolve) => {
+      const poll = () => {
+        const snap = contentDownloadQueue.getResult(taskId);
+        if (!snap || snap.state === 'done' || snap.state === 'error' || snap.state === 'cancelled') {
+          if (snap && snap.result) resolve(snap.result);
+          else if (snap && snap.state === 'error') resolve({ ok: false, error: snap.error || '下载失败', taskId });
+          else resolve({ ok: false, cancelled: true, error: '已取消', taskId });
+          return;
+        }
+        setTimeout(poll, 60);
+      };
+      setTimeout(poll, 30);
+    });
+  });
+  ipcMain.handle('download:queueList', async () => ({ ok: true, tasks: contentDownloadQueue.list(), counts: contentDownloadQueue.counts }));
+  ipcMain.handle('download:queuePause', async (_, id) => ({ ok: contentDownloadQueue.pause(String(id || '')) }));
+  ipcMain.handle('download:queueResume', async (_, id) => ({ ok: contentDownloadQueue.resume(String(id || '')) }));
+  ipcMain.handle('download:queueCancel', async (_, id) => ({ ok: contentDownloadQueue.cancel(String(id || '')) }));
+  ipcMain.handle('download:queueSpeed', async (_, kb) => {
+    const v = Math.max(0, Number(kb) || 0);
+    const s = loadSettings();
+    s.dl = s.dl || {};
+    s.dl.speedLimit = v;
+    saveSettings(s);
+    return { ok: true, speedLimitKB: v };
   });
 
   

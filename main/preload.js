@@ -21,7 +21,7 @@ const INVOKE_CHANNELS = new Set([
   'overlay:show', 'overlay:hide', 'overlay:toggle', 'overlay:status', 'overlay:getConfig', 'overlay:setConfig',
   'ai:getConfig', 'ai:setConfig', 'ai:test', 'ai:analyze', 'ai:applyActions', 'ai:rollback',
   'ai:localModels', 'ai:localDownload', 'ai:localRemove', 'ai:localReady',
-  'download:search', 'download:detail', 'download:install', 'content:importFile', 'content:importPath',
+  'download:search', 'download:detail', 'download:install', 'download:queueList', 'download:queuePause', 'download:queueResume', 'download:queueCancel', 'download:queueSpeed', 'content:importFile', 'content:importPath',
   'wiki:versionInfo', 'wiki:patchNotes', 'wiki:target',
   'fabricApi:versions',
   'java:list', 'java:install', 'versions:setDisplayName',

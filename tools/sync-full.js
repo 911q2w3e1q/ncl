@@ -24,7 +24,8 @@ const IGNORE = [
 
 function gh(args, input) {
   let lastErr = null;
-  for (let attempt = 1; attempt <= 6; attempt++) {
+  const MAX = 12;
+  for (let attempt = 1; attempt <= MAX; attempt++) {
     try {
       const out = execFileSync('gh', args, {
         input: input || '',
@@ -35,9 +36,9 @@ function gh(args, input) {
     } catch (e) {
       lastErr = e;
       const msg = String((e && e.stderr) || e.message || '');
-      if (/TLS handshake timeout|ECONNRESET|ETIMEDOUT|rate limit|secondary rate|Server Error|HTTP 5\d\d|bad gateway/i.test(msg) && attempt < 8) {
-        const wait = Math.min(8000, 800 * attempt);
-        console.error(`  API 重试 ${attempt}/8（${wait}ms）: ${msg.slice(0, 80)}`);
+      if (/TLS handshake timeout|ECONNRESET|ETIMEDOUT|i\/o timeout|dial tcp|connect:|network is unreachable|rate limit|secondary rate|Server Error|HTTP 5\d\d|bad gateway|socket hang up/i.test(msg) && attempt < MAX) {
+        const wait = Math.min(10000, 1000 * attempt);
+        console.error(`  API 重试 ${attempt}/${MAX}（${wait}ms）: ${msg.slice(0, 80)}`);
         execFileSync('sleep', [String(wait / 1000)]);
         continue;
       }

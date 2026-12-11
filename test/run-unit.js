@@ -43,6 +43,8 @@ const UNIT = [
   'mc-toolkit-test.js',
   'dimension-boost-test.js',
   'mc-toolkit-wire-test.js',
+  'download-engine-test.js',
+  'download-engine-integration-test.js',
   'parity-test.js',
 ];
 

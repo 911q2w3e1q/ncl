@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { TokenBucket, ChunkCheckpoint, bytesPerSecondFromKB } = require('./download-engine.js');
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
@@ -102,7 +103,7 @@ function pickSource(weights, rand) {
 }
 
 async function streamDownload(src, dest, opts) {
-  const { onProgress, sha1, retries = 3, timeout = 120000 } = opts || {};
+  const { onProgress, sha1, retries = 3, timeout = 120000, limiter } = opts || {};
   ensureDir(path.dirname(dest));
   let lastErr = null;
   for (let attempt = 1; attempt <= retries; attempt++) {
@@ -121,7 +122,15 @@ async function streamDownload(src, dest, opts) {
       let lastTick = Date.now();
       let lastLoaded = 0;
       await new Promise((resolve, reject) => {
-        body.on('data', (chunk) => {
+        body.on('data', async (chunk) => {
+          if (limiter && limiter.enabled) {
+            const delay = limiter.charge(chunk.length);
+            if (delay > 0) {
+              body.pause();
+              await new Promise((r) => setTimeout(r, delay));
+              if (!body.destroyed) body.resume();
+            }
+          }
           loaded += chunk.length;
           const now = Date.now();
           if (onProgress && now - lastTick >= 200) {
@@ -159,7 +168,9 @@ async function fastDownload(sources, dest, opts = {}) {
   const {
     onProgress, sha1, retries = 3, timeout = 60000,
     threads: threadOverride = 0, cpuCount = 0, rand,
+    speedLimitKB = 0, resumeCheckpoint = true,
   } = opts;
+  const limiter = new TokenBucket(bytesPerSecondFromKB(speedLimitKB));
   const list = (sources || []).filter((s) => s && s.url);
   if (!list.length) throw new Error('没有可用的下载地址');
   ensureDir(path.dirname(dest));
@@ -172,7 +183,7 @@ async function fastDownload(sources, dest, opts = {}) {
   const rangeSources = usable.filter((p) => p.supportsRange);
   if (!rangeSources.length) {
     const best = usable.slice().sort((a, b) => b.speed - a.speed)[0];
-    return streamDownload(best, dest, { onProgress, sha1, retries, timeout });
+    return streamDownload(best, dest, { onProgress, sha1, retries, timeout, limiter });
   }
 
   const plan = autoPlan(total, rangeSources.length, cpuCount);
@@ -184,11 +195,22 @@ async function fastDownload(sources, dest, opts = {}) {
   const rangeRanked = ranked;
   const health = rangeRanked.map(() => ({ fails: 0, disabled: false }));
   const tmp = dest + '.part';
-  const fh = await fs.promises.open(tmp, 'w+');
-  await fh.truncate(total);
+  const fingerprint = ChunkCheckpoint.fingerprintOf(rangeRanked, dest, total, chunk);
+  const ckpt = new ChunkCheckpoint(tmp + '.ckpt');
+  let resumed = false;
+  if (resumeCheckpoint && fs.existsSync(tmp) && fs.statSync(tmp).size === total && ckpt.load() && ckpt.validFor(fingerprint)) {
+    resumed = true;
+  }
+  const fh = await fs.promises.open(tmp, resumed ? 'r+' : 'w+');
+  if (!resumed) await fh.truncate(total);
 
+  const bytesForIndex = (i) => Math.min(chunk, total - i * chunk);
   let nextIdx = 0;
   let completedBytes = 0;
+  if (resumed) {
+    for (const i of ckpt.completed) completedBytes += bytesForIndex(i);
+    ckpt.fingerprint = fingerprint;
+  }
   let lastTick = Date.now();
   let tickBytes = 0;
   let failed = false;
@@ -213,6 +235,7 @@ async function fastDownload(sources, dest, opts = {}) {
   async function worker() {
     while (nextIdx < chunkCount && !failed) {
       const idx = nextIdx++;
+      if (resumed && ckpt.has(idx)) continue;
       const start = idx * chunk;
       const end = Math.min(total - 1, start + chunk - 1);
       const need = end - start + 1;
@@ -236,6 +259,7 @@ async function fastDownload(sources, dest, opts = {}) {
           if (res.status !== 206) throw new Error('源不支持分片 (HTTP ' + res.status + ')');
           const buf = Buffer.from(await res.arrayBuffer());
           if (buf.length !== need) throw new Error(`分片长度不符 ${buf.length}/${need}`);
+          if (limiter.enabled) await limiter.wait(buf.length);
           await fh.write(buf, 0, buf.length, start);
           const ms = Math.max(1, Date.now() - t0);
           const inst = buf.length / (ms / 1000);
@@ -243,6 +267,7 @@ async function fastDownload(sources, dest, opts = {}) {
           health[si].fails = 0;
           completedBytes += need;
           tickBytes += need;
+          if (resumeCheckpoint) { ckpt.mark(idx); ckpt.save(); }
           done = true;
           report(false);
         } catch (e) {
@@ -265,6 +290,7 @@ async function fastDownload(sources, dest, opts = {}) {
 
   if (failed) {
     try { fs.unlinkSync(tmp); } catch (_) {}
+    ckpt.clear();
     throw new Error('分片下载失败：' + ((firstErr && firstErr.message) || '未知错误'));
   }
   report(true);
@@ -273,11 +299,13 @@ async function fastDownload(sources, dest, opts = {}) {
     const got = await sha1File(tmp);
     if (String(got).toLowerCase() !== String(sha1).toLowerCase()) {
       try { fs.unlinkSync(tmp); } catch (_) {}
+      ckpt.clear();
       throw new Error('SHA1 校验失败 ' + path.basename(dest));
     }
   }
   fs.renameSync(tmp, dest);
+  ckpt.clear();
   return dest;
 }
 
-module.exports = { fastDownload, autoPlan, probeSource, pickSource, streamDownload, sha1File };
+module.exports = { fastDownload, autoPlan, probeSource, pickSource, streamDownload, sha1File, TokenBucket, ChunkCheckpoint };
