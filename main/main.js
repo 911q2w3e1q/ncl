@@ -69,6 +69,7 @@ const homeEditor = require('./home-editor');
 const featureFlags = require('./feature-flags');
 const helpLibrary = require('./help-library');
 const mcToolkit = require('./mc-toolkit');
+const dimBoost = require('./dimension-boost');
 const worldEditor = require('./world-editor');
 const modContent = require('./mod-content');
 
@@ -6374,7 +6375,7 @@ function registerIPC() {
   });
   ipcMain.handle('help:search', async (_, q) => ({ ok: true, articles: helpLibrary.search(q) }));
 
-  ipcMain.handle('mcutil:tools', async () => ({ ok: true, tools: mcToolkit.TOOLS }));
+  ipcMain.handle('mcutil:tools', async () => ({ ok: true, tools: mcToolkit.TOOLS, boostTools: dimBoost.BOOST_TOOLS }));
   ipcMain.handle('mcutil:run', async (_, key, args) => {
     try {
       const a = args || {};
@@ -6426,6 +6427,17 @@ function registerIPC() {
           if (mode === 'parse') return R({ bytes: mcToolkit.parseBytes(a.text) });
           return R({ text: mcToolkit.formatBytes(a.bytes) });
         }
+        case 'compat': return R(dimBoost.loaderCompat(a.v, a.loader));
+        case 'server': return R(dimBoost.serverCoreInfo(a.core));
+        case 'vmeta': return R(dimBoost.versionMeta(a.v));
+        case 'preflight': return R(dimBoost.flightChecklist({ javaPath: a.javaPath, memory: a.memory, versionId: a.versionId, account: a.account }));
+        case 'shortcut': return R({ list: dimBoost.shortcutList() });
+        case 'mirror': return R(dimBoost.mirrorScore(a.samples));
+        case 'dlplan': return R(dimBoost.downloadPlan(a.size, a.speed, a.concurrency));
+        case 'backoff': return R(dimBoost.retryBackoff(a.attempt));
+        case 'rkind': return R({ kind: dimBoost.resourceKind(a.name), label: dimBoost.RESOURCE_LABELS[dimBoost.resourceKind(a.name)] });
+        case 'rfilter': return R(dimBoost.resourceFilter(a.list, a.kind, a.mcVersion, a.loader));
+        case 'psummary': return R(dimBoost.packSummary(a.pack));
         default: return { ok: false, error: '未知工具: ' + key };
       }
     } catch (e) { return { ok: false, error: e.message }; }

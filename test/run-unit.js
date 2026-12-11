@@ -41,6 +41,7 @@ const UNIT = [
   'crash-autofix-test.js',
   'mod-conflict-fix-test.js',
   'mc-toolkit-test.js',
+  'dimension-boost-test.js',
   'mc-toolkit-wire-test.js',
   'parity-test.js',
 ];

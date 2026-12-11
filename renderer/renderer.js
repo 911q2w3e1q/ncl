@@ -6887,6 +6887,17 @@ function mockNbtDiff(a, b) {
     exitcode: () => `<div class="tool-row"><label>退出码</label><input class="tool-input" data-f="code" placeholder="137" /></div><div class="tool-row"><button class="btn" data-act="run">查询</button></div>`,
     uuid: () => `<div class="tool-row"><label>数量(1-100)</label><input class="tool-input" data-f="count" placeholder="1" /></div><div class="tool-row"><button class="btn" data-act="run">生成</button></div>`,
     bytes: () => `<div class="tool-row"><label>方式</label><select class="tool-input" data-f="mode"><option value="parse">容量→字节</option><option value="format">字节→容量</option></select></div><div class="tool-row"><label>输入</label><input class="tool-input" data-f="text" placeholder="1.5 GB" /><input class="tool-input" data-f="bytes" placeholder="1048576" hidden /></div><div class="tool-row"><button class="btn" data-act="run">换算</button></div>`,
+    compat: () => `<div class="tool-row"><label>MC 版本 / 加载器</label><input class="tool-input" data-f="v" placeholder="1.20.1" /><select class="tool-input" data-f="loader"><option value="fabric">Fabric</option><option value="forge">Forge</option><option value="neoforge">NeoForge</option><option value="quilt">Quilt</option><option value="legacyfabric">Legacy Fabric</option><option value="liteloader">LiteLoader</option><option value="optifine">OptiFine</option></select></div><div class="tool-row"><button class="btn" data-act="run">查询兼容性</button></div>`,
+    server: () => `<div class="tool-row"><label>核心名/文件名</label><input class="tool-input" data-f="core" placeholder="paper-1.20.1.jar" /></div><div class="tool-row"><button class="btn" data-act="run">查询</button></div>`,
+    vmeta: () => `<div class="tool-row"><label>MC 版本</label><input class="tool-input" data-f="v" placeholder="1.20.5 或 23w14a" /></div><div class="tool-row"><button class="btn" data-act="run">查询</button></div>`,
+    preflight: () => `<div class="tool-row"><label>Java 路径</label><input class="tool-input" data-f="javaPath" placeholder="留空视为未配置" /></div><div class="tool-row"><label>内存(MB) / 版本 / 账户</label><input class="tool-input" data-f="memory" placeholder="4096" /><input class="tool-input" data-f="versionId" placeholder="1.20.1" /><input class="tool-input" data-f="account" placeholder="Steve" /></div><div class="tool-row"><button class="btn" data-act="run">开始体检</button></div>`,
+    shortcut: () => `<div class="tool-row"><button class="btn" data-act="run">列出快捷键</button></div>`,
+    mirror: () => `<div class="tool-desc">输入测速样本 JSON：[{"name":"A","delay":50,"success":10,"total":10}, ...]</div><div class="tool-row"><label>样本 JSON</label><textarea class="tool-input" data-f="samples" rows="3" placeholder='[{"name":"A","delay":50,"success":10,"total":10}]'></textarea></div><div class="tool-row"><button class="btn" data-act="run">评分排序</button></div>`,
+    dlplan: () => `<div class="tool-row"><label>大小(字节) / 速度(B/s) / 并发</label><input class="tool-input" data-f="size" placeholder="1048576" /><input class="tool-input" data-f="speed" placeholder="1048576" /><input class="tool-input" data-f="concurrency" placeholder="4" /></div><div class="tool-row"><button class="btn" data-act="run">估算</button></div>`,
+    backoff: () => `<div class="tool-row"><label>第几次重试(从0)</label><input class="tool-input" data-f="attempt" placeholder="0" /></div><div class="tool-row"><button class="btn" data-act="run">计算退避</button></div>`,
+    rkind: () => `<div class="tool-row"><label>文件名</label><input class="tool-input" data-f="name" placeholder="sodium.jar" /></div><div class="tool-row"><button class="btn" data-act="run">识别</button></div>`,
+    rfilter: () => `<div class="tool-desc">输入资源列表 JSON：[{"name":"a.jar","kind":"mod","mcVersion":"1.20.1","loaders":["fabric"]}, ...]</div><div class="tool-row"><label>列表 JSON / 类型 / 版本 / 加载器</label><textarea class="tool-input" data-f="list" rows="3" placeholder='[{"name":"a.jar","kind":"mod"}]'></textarea></div><div class="tool-row"><input class="tool-input" data-f="kind" placeholder="类型(留空=全部)" /><input class="tool-input" data-f="mcVersion" placeholder="MC版本" /><input class="tool-input" data-f="loader" placeholder="加载器" /></div><div class="tool-row"><button class="btn" data-act="run">筛选</button></div>`,
+    psummary: () => `<div class="tool-desc">输入整合包 JSON：{"name":"Pack","mcVersion":"1.20.1","loader":"fabric","files":[{"name":"a.jar"}, ...]}</div><div class="tool-row"><label>整合包 JSON</label><textarea class="tool-input" data-f="pack" rows="3" placeholder='{"name":"Pack","files":[{"name":"a.jar"}]}'></textarea></div><div class="tool-row"><button class="btn" data-act="run">统计</button></div>`,
   };
 
   const reveal = (key) => {
@@ -6926,6 +6937,11 @@ function mockNbtDiff(a, b) {
     const root = body();
     const args = {};
     root.querySelectorAll('[data-f]').forEach((el) => { args[el.getAttribute('data-f')] = el.value; });
+    const jsonFields = { mirror: ['samples'], rfilter: ['list'], psummary: ['pack'] };
+    for (const f of (jsonFields[key] || [])) {
+      try { args[f] = JSON.parse(args[f] || '[]'); }
+      catch (e) { args[f] = null; args.__jsonError = f; }
+    }
     return args;
   };
 
@@ -6948,12 +6964,13 @@ function mockNbtDiff(a, b) {
     if (btn) { btn.disabled = true; btn.textContent = '执行中…'; }
     try {
       const args = collect(active);
+      if (args.__jsonError) { showResult({ ok: false, error: 'JSON 格式错误：' + args.__jsonError }); return; }
       const r = await api('mcutil:run', active, args);
       showResult(r);
     } catch (e) {
       showResult({ ok: false, error: e.message });
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = active === 'randSeed' || active === 'uuid' ? '生成' : active === 'hash' ? '计算摘要' : '执行'; }
+      if (btn) { btn.disabled = false; btn.textContent = btn.dataset.label || '执行'; }
     }
   };
 
@@ -6968,7 +6985,7 @@ function mockNbtDiff(a, b) {
     });
     body().querySelectorAll('[data-f="mode"]').forEach((sel) => { sel.onchange = () => reveal(key); });
     const rb = body().querySelector('[data-act="run"]');
-    if (rb) rb.onclick = run;
+    if (rb) { rb.dataset.label = rb.textContent; rb.onclick = run; }
     reveal(key);
   };
 
@@ -6976,7 +6993,10 @@ function mockNbtDiff(a, b) {
   window.__toolLoaders.mcutil = async () => {
     if (!TOOLS.length) {
       const r = await api('mcutil:tools');
-      TOOLS = (r && r.tools) || [];
+      const base = (r && r.tools) || [];
+      const boost = (r && r.boostTools) || [];
+      const dimName = { game: '游戏支持', exp: '整体体验', dl: '下载逻辑', res: '可下载资源' };
+      TOOLS = base.concat(boost.map((t) => ({ ...t, name: `[${dimName[t.dim] || '补强'}] ${t.name}` })));
     }
     renderTool(TOOLS[0] ? TOOLS[0].key : 'randSeed');
   };

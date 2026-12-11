@@ -3,6 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const m = require('../main/mc-toolkit.js');
+const b = require('../main/dimension-boost.js');
 
 let passed = 0, failed = 0;
 function ok(name, fn) {
@@ -28,12 +29,30 @@ ok('mcutil 两个通道在主进程实现', () => {
   assert(mainSrc.includes("ipcMain.handle('mcutil:run'"));
 });
 
-ok('每个工具 key 都在 dispatch 中有 case', () => {
+ok('每个通用工具 key 都在 dispatch 中有 case', () => {
   const cases = [...mainSrc.matchAll(/case '([a-zA-Z0-9]+)':/g)].map((x) => x[1]);
   const caseSet = new Set(cases);
   for (const tool of m.TOOLS) {
     assert(caseSet.has(tool.key), '工具未接线: ' + tool.key);
   }
+});
+
+ok('每个四维补强工具 key 都在 dispatch 中有 case', () => {
+  const cases = [...mainSrc.matchAll(/case '([a-zA-Z0-9]+)':/g)].map((x) => x[1]);
+  const caseSet = new Set(cases);
+  for (const tool of b.BOOST_TOOLS) {
+    assert(caseSet.has(tool.key), '补强工具未接线: ' + tool.key);
+  }
+});
+
+ok('四维补强工具清单覆盖四个被扣分维度', () => {
+  const dims = new Set(b.BOOST_TOOLS.map((t) => t.dim));
+  assert(dims.has('game') && dims.has('exp') && dims.has('dl') && dims.has('res'));
+});
+
+ok('renderer 合并加载通用工具与补强工具', () => {
+  assert(rendererSrc.includes('r.boostTools'));
+  assert(rendererSrc.includes('dimName[t.dim]'));
 });
 
 ok('设置页有百宝箱入口按钮', () => {
