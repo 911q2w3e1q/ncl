@@ -106,3 +106,8 @@ body[data-ui="hero"] #page-game #acc-api,body[data-ui="dashboard"] #page-game #a
 body[data-ui="hero"] #page-game .account-body,body[data-ui="dashboard"] #page-game .account-body{gap:4px}
 body[data-ui="hero"] #page-game .account-tex,body[data-ui="hero"] #page-game .uuid,body[data-ui="dashboard"] #page-game .account-tex,body[data-ui="dashboard"] #page-game .uuid,body[data-ui="workbench"] #page-game .account-tex,body[data-ui="workbench"] #page-game .uuid{display:none}
 body[data-ui="hero"] #page-game .account-body,body[data-ui="dashboard"] #page-game .account-body,body[data-ui="workbench"] #page-game .account-body{gap:8px}
+body.ui-dark[data-ui="hero"] #page-game .launch-area{background:radial-gradient(700px circle at 85% 15%,rgba(236,72,153,.16),transparent 55%),linear-gradient(135deg,#241d2c,#1d2026)}
+body.ui-dark[data-ui="hero"] #page-game .launch-area::before{color:#c4b5fd;text-shadow:none}
+body.ui-dark[data-ui="workbench"] #page-game .launch-area{background:radial-gradient(600px circle at 50% 20%,rgba(236,72,153,.16),transparent 60%),linear-gradient(135deg,#241d2c,#1d2026)}
+body.ui-dark[data-ui="workbench"] #page-game .launch-area::before{color:#f472b6}
+body.ui-dark[data-ui="dashboard"] #page-game .launch-area::before{color:#f472b6}

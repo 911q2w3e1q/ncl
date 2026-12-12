@@ -57,5 +57,9 @@ ok('联机陶瓦房主按钮深色覆盖', /body\.ui-dark\s+\.tw-role-pill\.acti
 
 const themesCss = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'ui-themes.css'), 'utf8');
 ok('主题选项卡片走 --surface 变量', /\.ui-theme-opt\s*\{[^}]*background:\s*var\(--surface\)/.test(themesCss));
+ok('hero 启动区深色覆盖', /body\.ui-dark\[data-ui="hero"\][\s\S]*?launch-area\{[^}]*linear-gradient/.test(themesCss));
+ok('hero 标题字色提亮', /body\.ui-dark\[data-ui="hero"\][\s\S]*?launch-area::before\{[^}]*color:#c4b5fd/.test(themesCss));
+ok('workbench 启动区深色覆盖', /body\.ui-dark\[data-ui="workbench"\][\s\S]*?launch-area\{[^}]*linear-gradient/.test(themesCss));
+ok('dashboard 启动区字色提亮', /body\.ui-dark\[data-ui="dashboard"\][\s\S]*?launch-area::before\{[^}]*color:#f472b6/.test(themesCss));
 
 console.log('\n' + pass + ' 项通过 ✔');
