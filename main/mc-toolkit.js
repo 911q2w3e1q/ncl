@@ -124,7 +124,7 @@ function parseServerAddress(input) {
   }
   if (!host) return { ok: false, error: '主机名不能为空' };
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, error: '端口需在 1-65535 之间' };
-  return { ok: true, host, port, address: `${host}:${port}`, ipv6 };
+  return { ok: true, host, port, address: `${ipv6 ? '[' + host + ']' : host}:${port}`, ipv6 };
 }
 
 function compareVersion(a, b) {

@@ -72,5 +72,26 @@ t('summarize 统计成功/失败/跳过', () => {
   assert.deepEqual(s, { applied: 2, failed: 1, skipped: 1, total: 4 });
 });
 
+t('matchModTargets 按段精确匹配，短 key 不误禁用（47-01）', () => {
+  const mods = [
+    { fileName: 'OptiFine-1.21.4.jar', id: 'optifine', name: 'OptiFine' },
+    { fileName: 'forge-1.21.4.jar', id: 'forge', name: 'Forge' },
+    { fileName: 'modmenu-11.0.0.jar', id: 'modmenu', name: 'Mod Menu' },
+    { fileName: 'fabric-api-0.100.jar', id: 'fabric-api', name: 'Fabric API' },
+  ];
+  assert.deepEqual(m.matchModTargets(mods, 'optifine').map((x) => x.id), ['optifine']);
+  assert.deepEqual(m.matchModTargets(mods, 'forge').map((x) => x.id), ['forge']);
+  assert.equal(m.matchModTargets(mods, 'mod').length, 0);
+  assert.deepEqual(m.matchModTargets(mods, 'Fabric API').map((x) => x.id), ['fabric-api']);
+  assert.equal(m.matchModTargets(mods, '').length, 0);
+  assert.equal(m.matchModTargets([{ fileName: 'already.jar.disabled', id: 'x', disabled: true }], 'x').length, 0);
+});
+
+t('modRestorePlan 生成反向恢复计划（47-01）', () => {
+  const plan = m.modRestorePlan([{ from: '/mods/a.jar', to: '/mods/a.jar.disabled' }]);
+  assert.deepEqual(plan, [{ from: '/mods/a.jar.disabled', to: '/mods/a.jar' }]);
+  assert.deepEqual(m.modRestorePlan(null), []);
+});
+
 console.log('\n' + pass + ' 通过，' + fail + ' 失败');
 if (fail > 0) process.exitCode = 1;

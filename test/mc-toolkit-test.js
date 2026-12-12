@@ -123,6 +123,8 @@ ok('解析服务器地址 IPv6', () => {
   assert.equal(r.ok, true);
   assert.equal(r.host, '2001:db8::1');
   assert.equal(r.ipv6, true);
+  assert.equal(r.address, '[2001:db8::1]:25565');
+  assert.equal(m.parseServerAddress('[::1]:25565').address, '[::1]:25565');
 });
 
 ok('解析服务器地址非法输入', () => {

@@ -58,4 +58,46 @@ function summarize(results) {
   };
 }
 
-module.exports = { AUTO_KINDS, isAutoFix, planFixes, mergePatches, splitKinds, summarize };
+function segments(value) {
+  return String(value == null ? '' : value).toLowerCase()
+    .replace(/\.jar(\.disabled)?$/i, '')
+    .split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+function matchModTargets(mods, target) {
+  const raw = String(target == null ? '' : target).trim().toLowerCase();
+  if (!raw) return [];
+  const t = segments(raw);
+  if (!t.length) return [];
+  const allowSubseq = t.join('').length >= 4;
+  const list = Array.isArray(mods) ? mods : [];
+  return list.filter((m) => {
+    if (!m || m.disabled) return false;
+    return [m.fileName, m.id, m.name].some((c) => {
+      const s = segments(c);
+      if (!s.length) return false;
+      if (s.join('') === t.join('')) return true;
+      if (!allowSubseq) return false;
+      for (let i = 0; i + t.length <= s.length; i++) {
+        let same = true;
+        for (let j = 0; j < t.length; j++) {
+          if (s[i + j] !== t[j]) { same = false; break; }
+        }
+        if (same) return true;
+      }
+      return false;
+    });
+  });
+}
+
+function modRestorePlan(renamed) {
+  const list = Array.isArray(renamed) ? renamed : [];
+  const out = [];
+  for (const r of list) {
+    if (!r || !r.from || !r.to) continue;
+    out.push({ from: r.to, to: r.from });
+  }
+  return out;
+}
+
+module.exports = { AUTO_KINDS, isAutoFix, planFixes, mergePatches, splitKinds, summarize, matchModTargets, modRestorePlan };

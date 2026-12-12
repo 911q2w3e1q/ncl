@@ -51,6 +51,33 @@ ok('KB/s 转换正确', () => {
   assert.equal(m.bytesPerSecondFromKB(512), 524288);
   assert.equal(m.bytesPerSecondFromKB(0), 0);
 });
+ok('LimiterGroup 批量改速率即时作用于成员（50-02）', () => {
+  const g = new m.LimiterGroup();
+  g.setRate(10240);
+  g.join();
+  const b1 = new m.TokenBucket(0, () => 0, g);
+  const b2 = new m.TokenBucket(0, () => 0, g);
+  assert.equal(b1.rate, 10240);
+  assert.equal(b2.rate, 10240);
+  m.setActiveSpeedLimitKB(20);
+  assert.equal(b1.rate, 20480);
+  assert.equal(b2.rate, 20480);
+  g.leave();
+  m.setActiveSpeedLimitKB(0);
+  assert.equal(b1.rate, 20480, 'leave 后保持最后速率，不再受全局设置影响');
+});
+ok('setActiveSpeedLimitKB 只影响已 join 的组（50-02）', () => {
+  const joined = new m.LimiterGroup();
+  joined.join();
+  const detached = new m.LimiterGroup();
+  detached.setRate(100);
+  const bJoin = new m.TokenBucket(0, undefined, joined);
+  const bDetached = new m.TokenBucket(0, undefined, detached);
+  m.setActiveSpeedLimitKB(10);
+  assert.equal(bJoin.rate, 10240);
+  assert.equal(bDetached.rate, 100);
+  joined.leave();
+});
 ok('wait 在不限速时不调用 sleep', async () => {
   const b = new m.TokenBucket(0);
   let called = false;
@@ -213,8 +240,62 @@ await aok('取消已完成/未知任务返回 false', async () => {
   await tick(30);
   assert.equal(q.cancel('a'), false);
 });
-
-
+await aok('暂停正在运行的任务再恢复，runner 只执行一次（50-01）', async () => {
+  const q = new m.DownloadQueue(1, tick);
+  let ran = 0;
+  let release = false;
+  q.enqueue('a', async (ctx) => {
+    ran++;
+    while (!release && !ctx.signal.cancelRequested) await tick(10);
+  });
+  await tick(25);
+  assert.equal(ran, 1);
+  assert.equal(q.pause('a'), true);
+  assert.equal(q.get('a').state, m.TASK_STATE.PAUSED);
+  await tick(30);
+  assert.equal(q.resume('a'), true);
+  assert.equal(ran, 1, 'resume 不应启动第二个 runner');
+  release = true;
+  await tick(30);
+  assert.equal(ran, 1);
+  assert.equal(q.get('a').state, m.TASK_STATE.DONE);
+});
+await aok('连续多次 pause/resume 不重复执行 runner（50-01）', async () => {
+  const q = new m.DownloadQueue(1, tick);
+  let ran = 0;
+  let release = false;
+  q.enqueue('a', async (ctx) => {
+    ran++;
+    while (!release && !ctx.signal.cancelRequested) await tick(10);
+  });
+  await tick(25);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(q.pause('a'), true);
+    await tick(10);
+    assert.equal(q.resume('a'), true);
+    await tick(10);
+  }
+  assert.equal(ran, 1, '多次切换后 runner 仍只执行一次');
+  release = true;
+  await tick(30);
+  assert.equal(ran, 1);
+  assert.equal(q.get('a').state, m.TASK_STATE.DONE);
+});
+await aok('暂停排队中的任务再恢复，runner 仍只执行一次（50-01）', async () => {
+  const q = new m.DownloadQueue(1, tick);
+  let ran = 0;
+  let release = false;
+  q.enqueue('a', async (ctx) => { ran++; while (!release && !ctx.signal.cancelRequested) await tick(10); });
+  await tick(10);
+  q.enqueue('b', async () => { ran++; });
+  assert.equal(q.pause('b'), true);
+  await tick(10);
+  assert.equal(q.resume('b'), true);
+  release = true;
+  await tick(60);
+  assert.equal(ran, 2, 'a、b 各执行一次');
+  assert.equal(q.get('b').state, m.TASK_STATE.DONE);
+});
 
 }
 main().then(() => {

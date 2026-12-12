@@ -68,6 +68,19 @@ async function main() {
     assert(elapsed >= 800, '4KB 限速 4KB/s 应至少耗时约 1 秒，实际 ' + elapsed + 'ms');
   });
 
+  await aok('下载途中改限速不报错且组内 limiter 归零（50-02/50-03）', async () => {
+    const de = require('../main/download-engine.js');
+    const payload2 = Buffer.from('z'.repeat(300000));
+    const dest2 = path.join(dir, 'live.bin');
+    const src = mockSource(payload2);
+    const p = fd.fastDownload([src, src], dest2, { threads: 2, cpuCount: 2, speedLimitKB: 8, rand: () => 0 });
+    await tick(30);
+    de.setActiveSpeedLimitKB(64);
+    const out = await p;
+    assert.equal(out, dest2);
+    assert.equal(fs.statSync(dest2).size, payload2.length);
+  });
+
   await aok('检查点跳过已完成分片（减少 fetch 次数）', async () => {
     const big = Buffer.from('y'.repeat(1024 * 1024));
     const bigDest = path.join(dir, 'big.bin');

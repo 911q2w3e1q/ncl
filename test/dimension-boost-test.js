@@ -43,6 +43,11 @@ ok('版本元数据：Java 需求', () => {
   assert.equal(m.versionMeta('1.20.1').javaMajor, 17);
   assert.equal(m.versionMeta('1.18.2').javaMajor, 17);
   assert.equal(m.versionMeta('1.12.2').javaMajor, 8);
+  assert.equal(m.versionMeta('1.21.1').javaMajor, 21);
+  assert.equal(m.versionMeta('1.21.4').javaMajor, 21);
+  assert.equal(m.versionMeta('1.22').javaMajor, 21);
+  assert.equal(m.versionMeta('1.17').javaMajor, 16);
+  assert.equal(m.versionMeta('1.17.1').javaMajor, 16);
 });
 
 ok('版本元数据：类型判断', () => {

@@ -36,10 +36,14 @@ function gh(args, input) {
     } catch (e) {
       lastErr = e;
       const msg = String((e && e.stderr) || e.message || '');
-      if (/TLS handshake timeout|ECONNRESET|ETIMEDOUT|i\/o timeout|dial tcp|connect:|network is unreachable|rate limit|secondary rate|Server Error|HTTP 5\d\d|bad gateway|socket hang up/i.test(msg) && attempt < MAX) {
-        const wait = Math.min(10000, 1000 * attempt);
+      const authTemporary = /Bad credentials|HTTP 401/i.test(msg);
+      const transient = /TLS handshake timeout|ECONNRESET|ETIMEDOUT|i\/o timeout|dial tcp|connect:|network is unreachable|rate limit|secondary rate|Server Error|HTTP 5\d\d|bad gateway|socket hang up/i.test(msg);
+      if ((transient || authTemporary) && attempt < MAX) {
+        const wait = authTemporary
+          ? Math.min(30000, 15000 + 3000 * attempt)
+          : Math.min(10000, 1000 * attempt);
         console.error(`  API 重试 ${attempt}/${MAX}（${wait}ms）: ${msg.slice(0, 80)}`);
-        execFileSync('sleep', [String(wait / 1000)]);
+        execFileSync('sleep', [String(Math.ceil(wait / 1000))]);
         continue;
       }
       throw e;
@@ -87,6 +91,7 @@ function main() {
     const blob = mkBlob(abs);
     const isExec = (content[0] === 0x23 && content[1] === 0x21) || rel.endsWith('.sh');
     entries.push({ path: rel, mode: isExec ? '100755' : '100644', type: 'blob', sha: blob.sha });
+    execFileSync('sleep', ['0.12']);
   }
 
   

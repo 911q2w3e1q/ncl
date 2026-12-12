@@ -49,9 +49,9 @@ function versionMeta(mcVersion) {
   const isOld = !snap && major === 1 && minor <= 7;
   const isSnapshot = snap || /snapshot|pre|rc|w\d/i.test(v);
   let java = 8;
-  if (major > 1 || (major === 1 && minor >= 20 && patch >= 5)) java = 21;
+  if (major === 1 && minor === 17) java = 16;
+  else if (major > 1 || (major === 1 && minor >= 21) || (major === 1 && minor === 20 && patch >= 5)) java = 21;
   else if (major === 1 && minor >= 18) java = 17;
-  else if (major === 1 && minor >= 13) java = 8;
   return {
     ok: true,
     version: v,

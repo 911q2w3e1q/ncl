@@ -4961,6 +4961,7 @@ function registerIPC() {
     s.dl = s.dl || {};
     s.dl.speedLimit = v;
     saveSettings(s);
+    downloadEngine.setActiveSpeedLimitKB(v);
     return { ok: true, speedLimitKB: v };
   });
 
@@ -5577,16 +5578,16 @@ function registerIPC() {
         }
         case 'disableMod': {
           const modsDir = path.join(currentGameDir(), 'mods');
-          const key = String(f.target || 'optifine').toLowerCase();
-          const hit = modUpdater.scanMods(modsDir).filter((m) =>
-            !m.disabled && (`${m.fileName} ${m.id} ${m.name}`.toLowerCase().includes(key)));
+          const key = String(f.target || '').toLowerCase().trim();
+          if (!key) return { ok: false, kind: f.kind, error: '未指定要禁用的模组' };
+          const hit = crashAutoFix.matchModTargets(modUpdater.scanMods(modsDir), key);
           const renamed = [];
           for (const m of hit) {
             const from = path.join(modsDir, m.fileName);
             const to = from + '.disabled';
             if (!exists(to)) { fs.renameSync(from, to); renamed.push({ from, to }); }
           }
-          return { ok: true, kind: f.kind, applied: [`disabled:${renamed.length}`], renamed, message: `已禁用 ${renamed.length} 个匹配模组（可手动改回 .jar 恢复）`, count: renamed.length };
+          return { ok: true, kind: f.kind, applied: [`disabled:${renamed.length}`], renamed, message: `已禁用 ${renamed.length} 个匹配模组（回滚可恢复）`, count: renamed.length };
         }
         case 'backupWorld': {
           const gameDir = currentGameDir();
@@ -5629,13 +5630,15 @@ function registerIPC() {
       if (!plan.auto.length) return { ok: false, error: '没有可自动执行的修复项', plan };
       const before = JSON.parse(JSON.stringify(loadSettings().global));
       const results = [];
+      const renamedMods = [];
       for (const fix of plan.auto) {
         const r = await applyOneCrashFix(fix);
         results.push({ label: fix.label || fix.kind, ...r });
+        if (Array.isArray(r && r.renamed)) renamedMods.push(...r.renamed);
       }
       const snapshotPath = path.join(paths().launcher, 'ai-backups', `autofix-${Date.now()}.json`);
       ensureDir(path.dirname(snapshotPath));
-      fs.writeFileSync(snapshotPath, JSON.stringify({ ts: Date.now(), before }, null, 2));
+      fs.writeFileSync(snapshotPath, JSON.stringify({ ts: Date.now(), before, mods: renamedMods }, null, 2));
       return {
         ok: results.some((r) => r.ok),
         results,
@@ -5654,7 +5657,14 @@ function registerIPC() {
       const s = loadSettings();
       s.global = { ...s.global, ...(snap.before || {}) };
       saveSettings(s);
-      return { ok: true, message: '设置已回滚到修复前' };
+      const restores = crashAutoFix.modRestorePlan(snap.mods);
+      let restored = 0;
+      for (const r of restores) {
+        try {
+          if (exists(r.from) && !exists(r.to)) { fs.renameSync(r.from, r.to); restored++; }
+        } catch (_) {}
+      }
+      return { ok: true, message: `设置已回滚到修复前，恢复 ${restored} 个模组` };
     } catch (e) { return { ok: false, error: e.message }; }
   });
 

@@ -1,12 +1,39 @@
 'use strict';
 
+const activeLimiterGroups = new Set();
+
+function setActiveSpeedLimitKB(kb) {
+  const bps = bytesPerSecondFromKB(kb);
+  for (const group of activeLimiterGroups) group.setRate(bps);
+}
+
+class LimiterGroup {
+  constructor() {
+    this.rate = 0;
+    this.members = new Set();
+  }
+  setRate(bps) {
+    this.rate = Math.max(0, Number(bps) || 0);
+    for (const m of this.members) m.setRate(this.rate);
+  }
+  attach(bucket) {
+    this.members.add(bucket);
+    bucket.setRate(this.rate);
+    return bucket;
+  }
+  detach(bucket) { this.members.delete(bucket); }
+  join() { activeLimiterGroups.add(this); }
+  leave() { activeLimiterGroups.delete(this); }
+}
+
 class TokenBucket {
-  constructor(bytesPerSecond, now) {
+  constructor(bytesPerSecond, now, group) {
     this.rate = Math.max(0, Number(bytesPerSecond) || 0);
     this._now = typeof now === 'function' ? now : () => Date.now();
     this.capacity = this.rate > 0 ? Math.max(1, Math.ceil(this.rate * 0.1)) : 0;
     this.tokens = this.capacity;
     this._last = this._now();
+    if (group && typeof group.attach === 'function') group.attach(this);
   }
   setRate(bytesPerSecond) {
     const next = Math.max(0, Number(bytesPerSecond) || 0);
@@ -104,6 +131,7 @@ class DownloadTask {
     this.result = null;
     this._pauseRequested = false;
     this._cancelRequested = false;
+    this._activeRun = false;
     const self = this;
     this.signal = {
       get pauseRequested() { return self._pauseRequested; },
@@ -138,7 +166,7 @@ class DownloadQueue {
   _nextQueued() {
     for (const id of this.order) {
       const t = this.tasks.get(id);
-      if (t && t.state === TASK_STATE.QUEUED) return t;
+      if (t && t.state === TASK_STATE.QUEUED && !t._activeRun) return t;
     }
     return null;
   }
@@ -148,7 +176,9 @@ class DownloadQueue {
       if (!task) break;
       this.running++;
       task.state = TASK_STATE.RUNNING;
+      task._activeRun = true;
       this._run(task).finally(() => {
+        task._activeRun = false;
         this.running--;
         this._pump();
       });
@@ -184,6 +214,10 @@ class DownloadQueue {
     const t = this.tasks.get(id);
     if (!t || t.state !== TASK_STATE.PAUSED) return false;
     t._pauseRequested = false;
+    if (t._activeRun) {
+      t.state = TASK_STATE.RUNNING;
+      return true;
+    }
     t.state = TASK_STATE.QUEUED;
     this._pump();
     return true;
@@ -230,4 +264,4 @@ class DownloadQueue {
 
 function bytesPerSecondFromKB(kb) { return Math.max(0, Number(kb) || 0) * 1024; }
 
-module.exports = { TokenBucket, ChunkCheckpoint, DownloadQueue, DownloadTask, TASK_STATE, bytesPerSecondFromKB };
+module.exports = { TokenBucket, LimiterGroup, setActiveSpeedLimitKB, ChunkCheckpoint, DownloadQueue, DownloadTask, TASK_STATE, bytesPerSecondFromKB };
