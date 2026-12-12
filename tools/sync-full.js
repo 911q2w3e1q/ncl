@@ -31,6 +31,7 @@ function gh(args, input) {
         input: input || '',
         encoding: 'utf8',
         maxBuffer: 128 * 1024 * 1024,
+        timeout: 45000,
       });
       return out.trim() ? JSON.parse(out) : null;
     } catch (e) {

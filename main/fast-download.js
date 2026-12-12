@@ -3,8 +3,13 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { TokenBucket, LimiterGroup, ChunkCheckpoint, bytesPerSecondFromKB } = require('./download-engine.js');
+const { WorkerPool } = require('./download-worker-pool.js');
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+function isWorkerable(src) {
+  return !!(src && typeof src.url === 'string' && typeof src.fetchImpl !== 'function' && typeof src.proxyFetch !== 'function');
+}
 
 function ensureDir(dir) { if (dir) { try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {} } }
 
@@ -196,6 +201,9 @@ async function fastDownload(sources, dest, opts = {}) {
   const ranked = rangeSources.slice().sort((a, b) => (b.speed || 0) - (a.speed || 0));
   const speeds = ranked.map((p, i) => Math.max(1024, p.speed || 1024) * (1 + (ranked.length - 1 - i)));
   const rangeRanked = ranked;
+  const allWorkerable = rangeRanked.every(isWorkerable);
+  const workerThreads = Math.max(1, Math.min(16, Math.min(threads, chunkCount)));
+  const pool = allWorkerable ? new WorkerPool(workerThreads, { workerData: { timeout } }) : null;
   const health = rangeRanked.map(() => ({ fails: 0, disabled: false }));
   const tmp = dest + '.part';
   const fingerprint = ChunkCheckpoint.fingerprintOf(rangeRanked, dest, total, chunk);
@@ -251,21 +259,31 @@ async function fastDownload(sources, dest, opts = {}) {
         const src = rangeRanked[si];
         let timer = null;
         try {
-          const ac = new AbortController();
-          timer = setTimeout(() => ac.abort(), timeout);
           const t0 = Date.now();
-          const res = await doFetch(src, src.url, {
-            headers: { ...(src.headers || {}), Range: `bytes=${start}-${end}` },
-            signal: ac.signal,
-            redirect: 'follow',
-          });
-          if (res.status !== 206) throw new Error('源不支持分片 (HTTP ' + res.status + ')');
-          const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.length !== need) throw new Error(`分片长度不符 ${buf.length}/${need}`);
+          let buf;
+          let inst;
+          if (pool) {
+            const r = await pool.submit({ type: 'fetchRange', url: src.url, headers: src.headers || {}, start, end });
+            buf = Buffer.from(r.buffer);
+            if (buf.length !== need) throw new Error(`分片长度不符 ${buf.length}/${need}`);
+            const ms = Math.max(1, Date.now() - t0);
+            inst = buf.length / (ms / 1000);
+          } else {
+            const ac = new AbortController();
+            timer = setTimeout(() => ac.abort(), timeout);
+            const res = await doFetch(src, src.url, {
+              headers: { ...(src.headers || {}), Range: `bytes=${start}-${end}` },
+              signal: ac.signal,
+              redirect: 'follow',
+            });
+            if (res.status !== 206) throw new Error('源不支持分片 (HTTP ' + res.status + ')');
+            buf = Buffer.from(await res.arrayBuffer());
+            if (buf.length !== need) throw new Error(`分片长度不符 ${buf.length}/${need}`);
+            const ms = Math.max(1, Date.now() - t0);
+            inst = buf.length / (ms / 1000);
+          }
           if (limiter.enabled) await limiter.wait(buf.length);
           await fh.write(buf, 0, buf.length, start);
-          const ms = Math.max(1, Date.now() - t0);
-          const inst = buf.length / (ms / 1000);
           speeds[si] = speeds[si] * 0.6 + inst * 0.4;
           health[si].fails = 0;
           completedBytes += need;
@@ -300,7 +318,13 @@ async function fastDownload(sources, dest, opts = {}) {
     report(true);
 
     if (sha1) {
-      const got = await sha1File(tmp);
+      let got;
+      if (pool) {
+        const r = await pool.submit({ type: 'hash', path: tmp, algo: 'sha1' });
+        got = r.digest;
+      } else {
+        got = await sha1File(tmp);
+      }
       if (String(got).toLowerCase() !== String(sha1).toLowerCase()) {
         try { fs.unlinkSync(tmp); } catch (_) {}
         ckpt.clear();
@@ -311,8 +335,9 @@ async function fastDownload(sources, dest, opts = {}) {
     ckpt.clear();
     return dest;
   } finally {
+    if (pool) pool.terminate();
     group.leave();
   }
 }
 
-module.exports = { fastDownload, autoPlan, probeSource, pickSource, streamDownload, sha1File, TokenBucket, ChunkCheckpoint };
+module.exports = { fastDownload, autoPlan, probeSource, pickSource, streamDownload, sha1File, TokenBucket, ChunkCheckpoint, isWorkerable };
