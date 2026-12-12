@@ -1,20 +1,21 @@
 (function () {
   var VALID = { classic: 1, shadow: 1, hero: 1, sidebar: 1, workbench: 1, dashboard: 1 };
   var SHADED = { shadow: 1, hero: 1, sidebar: 1, workbench: 1, dashboard: 1 };
-  var state = { ui: 'classic', light: true, ready: false };
+  var state = { ui: 'classic', light: true, dark: false, ready: false };
 
   function readLocal() {
     try {
-      return { ui: localStorage.getItem('ncl.uiTheme'), light: localStorage.getItem('ncl.uiLight') };
+      return { ui: localStorage.getItem('ncl.uiTheme'), light: localStorage.getItem('ncl.uiLight'), dark: localStorage.getItem('ncl.uiDark') };
     } catch (e) {
-      return { ui: null, light: null };
+      return { ui: null, light: null, dark: null };
     }
   }
 
-  function writeLocal(ui, light) {
+  function writeLocal(ui, light, dark) {
     try {
       localStorage.setItem('ncl.uiTheme', ui);
       localStorage.setItem('ncl.uiLight', light ? '1' : '0');
+      localStorage.setItem('ncl.uiDark', dark ? '1' : '0');
     } catch (e) {}
   }
 
@@ -37,10 +38,19 @@
     if (s) s.textContent = state.light ? '已开启' : '已关闭';
   }
 
+  function applyDark(on) {
+    state.dark = !!on;
+    document.body.classList.toggle('ui-dark', state.dark);
+    var t = document.getElementById('ui-dark-toggle');
+    if (t && t.checked !== state.dark) t.checked = state.dark;
+    var s = document.getElementById('ui-dark-state');
+    if (s) s.textContent = state.dark ? '黑色' : '白色';
+  }
+
   function persist() {
-    writeLocal(state.ui, state.light);
+    writeLocal(state.ui, state.light, state.dark);
     if (window.cube && window.cube.invoke) {
-      window.cube.invoke('settings:save', { global: { uiTheme: state.ui, uiLight: state.light } }).catch(function () {});
+      window.cube.invoke('settings:save', { global: { uiTheme: state.ui, uiLight: state.light, uiDark: state.dark } }).catch(function () {});
     }
   }
 
@@ -53,6 +63,7 @@
       var lu = readLocal();
       if (g.uiTheme && VALID[g.uiTheme] && !lu.ui) applyUI(g.uiTheme);
       if (typeof g.uiLight === 'boolean' && lu.light === null) applyLight(g.uiLight);
+      if (typeof g.uiDark === 'boolean' && lu.dark === null) applyDark(g.uiDark);
       state.ready = true;
     }).catch(function () { state.ready = true; });
   }
@@ -67,6 +78,11 @@
     var t = document.getElementById('ui-light-toggle');
     if (t) t.addEventListener('change', function () {
       applyLight(t.checked);
+      persist();
+    });
+    var d = document.getElementById('ui-dark-toggle');
+    if (d) d.addEventListener('change', function () {
+      applyDark(d.checked);
       persist();
     });
   }
@@ -100,12 +116,13 @@
     if (lu.ui && VALID[lu.ui]) applyUI(lu.ui);
     else applyUI('classic');
     applyLight(lu.light !== '0');
+    applyDark(lu.dark === '1');
     bindSwitcher();
     bindLight();
     hydrateFromServer();
   }
 
-  window.NCLThemes = { applyUI: applyUI, applyLight: applyLight, persist: persist, state: state };
+  window.NCLThemes = { applyUI: applyUI, applyLight: applyLight, applyDark: applyDark, persist: persist, state: state };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

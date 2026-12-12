@@ -977,7 +977,7 @@ function publicAccounts(d) {
   };
 }
 
-const DEFAULT_GLOBAL_SETTINGS = { memory: 2048, javaPath: '', width: 854, height: 480, fullscreen: false, jvmArgs: '', isolation: true, serverAddress: '', mirror: false, accent: 'pink', background: '', backgroundName: '', gameRoot: '', gameRootPrev: '', autoInstallPrereq: false, easyTierBinDir: '', overlay: perfOverlay.normalizeConfig(null), ai: { ...aiAnalyzer.AI_DEFAULTS }, dl: dlSchema.buildDefaults() };
+const DEFAULT_GLOBAL_SETTINGS = { memory: 2048, javaPath: '', width: 854, height: 480, fullscreen: false, jvmArgs: '', isolation: true, serverAddress: '', mirror: false, accent: 'pink', uiDark: false, background: '', backgroundName: '', gameRoot: '', gameRootPrev: '', autoInstallPrereq: false, easyTierBinDir: '', overlay: perfOverlay.normalizeConfig(null), ai: { ...aiAnalyzer.AI_DEFAULTS }, dl: dlSchema.buildDefaults() };
 function loadSettings() {
   const s = loadJSON(settingsPath(), {
     selectedVersionId: null,
