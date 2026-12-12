@@ -41,6 +41,7 @@ const launchExtras = require('./launch-extras');
 const accountExtras = require('./account-extras');
 const accountNet = require('./account-net');
 const modUpdater = require('./mod-updater');
+const modScanParallel = require('./mod-scan-parallel');
 const modsManager = require('./mods');
 const crashFix = require('./crash-fix');
 const crashAutoFix = require('./crash-autofix');
@@ -4855,7 +4856,7 @@ function registerIPC() {
 
       if (detail && !detail.error && !detail.webOnly) {
         try {
-          const installed = modUpdater.scanMods(path.join(currentGameDir(), 'mods'))
+          const installed = (await modScanParallel.scanModsParallel(path.join(currentGameDir(), 'mods')))
             .filter((m) => !m.disabled)
             .flatMap((m) => [m.id, m.name, m.fileName].filter(Boolean));
           detail.advisory = depAdvisor.buildAdvisory({
@@ -4889,7 +4890,7 @@ function registerIPC() {
       const o = payload || {};
       let installed = o.installed;
       if (!Array.isArray(installed)) {
-        installed = modUpdater.scanMods(path.join(currentGameDir(), 'mods'))
+        installed = (await modScanParallel.scanModsParallel(path.join(currentGameDir(), 'mods')))
           .filter((m) => !m.disabled).flatMap((m) => [m.id, m.name, m.fileName].filter(Boolean));
       }
       return { ok: true, advisory: depAdvisor.buildAdvisory({ ...o, installed }) };
@@ -5348,7 +5349,7 @@ function registerIPC() {
     try {
       const gameDir = (payload && payload.gameDir) || currentGameDir();
       const modsDir = path.join(gameDir, 'mods');
-      return { ok: true, gameDir, modsDir, mods: modUpdater.scanMods(modsDir) };
+      return { ok: true, gameDir, modsDir, mods: await modScanParallel.scanModsParallel(modsDir) };
     } catch (e) { return { ok: false, error: e.message }; }
   });
 
@@ -5356,7 +5357,7 @@ function registerIPC() {
     const o = payload || {};
     try {
       const gameDir = o.gameDir || currentGameDir();
-      const mods = modUpdater.scanMods(path.join(gameDir, 'mods'));
+      const mods = await modScanParallel.scanModsParallel(path.join(gameDir, 'mods'));
       const lookups = {};
       await mapLimit(mods.filter((m) => m.sha1 && !m.disabled), 4, async (m) => {
         try {
@@ -5580,7 +5581,7 @@ function registerIPC() {
           const modsDir = path.join(currentGameDir(), 'mods');
           const key = String(f.target || '').toLowerCase().trim();
           if (!key) return { ok: false, kind: f.kind, error: '未指定要禁用的模组' };
-          const hit = crashAutoFix.matchModTargets(modUpdater.scanMods(modsDir), key);
+          const hit = crashAutoFix.matchModTargets(await modScanParallel.scanModsParallel(modsDir), key);
           const renamed = [];
           for (const m of hit) {
             const from = path.join(modsDir, m.fileName);
@@ -5600,7 +5601,7 @@ function registerIPC() {
           shell.openPath(currentGameDir());
           return { ok: true, kind: f.kind, applied: [], message: '已打开游戏目录' };
         case 'scanDuplicates': {
-          const mods = modUpdater.scanMods(path.join(currentGameDir(), 'mods'));
+          const mods = await modScanParallel.scanModsParallel(path.join(currentGameDir(), 'mods'));
           const seen = new Map();
           const dup = [];
           for (const m of mods) {
@@ -6021,7 +6022,7 @@ function registerIPC() {
       const dir = (payload && payload.dir) || path.join(currentGameDir(), 'mods');
       if (!fs.existsSync(dir)) return { ok: true, healthy: true, disable: [], download: [], unresolved: [], counts: { disable: 0, download: 0, unresolved: 0 } };
       const analysis = modDeps.analyze(dir, buildModDepsAdapter());
-      const mods = modUpdater.scanMods(dir).map((m) => ({ name: m.name, id: m.id, fileName: m.fileName }));
+      const mods = (await modScanParallel.scanModsParallel(dir)).map((m) => ({ name: m.name, id: m.id, fileName: m.fileName }));
       return modConflictFix.buildPlan(analysis, mods);
     } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   });
