@@ -36,7 +36,7 @@ async function hashFile(task) {
     const crypto = require('crypto');
     const fs = require('fs');
     const h = crypto.createHash(algo || 'sha1');
-    const s = fs.createReadStream(p);
+    const s = fs.createReadStream(p, { highWaterMark: 1024 * 1024 });
     const digest = await new Promise((resolve, reject) => {
       s.on('data', (d) => h.update(d));
       s.on('end', () => resolve(h.digest('hex')));

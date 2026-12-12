@@ -2,6 +2,41 @@
 
 const activeLimiterGroups = new Set();
 
+class ProbeCache {
+  constructor(ttlMs, now, maxEntries) {
+    this.ttl = Math.max(0, Number(ttlMs) || 0);
+    this._now = typeof now === 'function' ? now : () => Date.now();
+    this.max = Math.max(1, Number(maxEntries) || 32);
+    this.map = new Map();
+  }
+  static keyOf(sources) {
+    return (sources || []).map((s) => s && s.url ? s.url : '').sort().join('|');
+  }
+  get(key) {
+    const hit = this.map.get(key);
+    if (!hit) return null;
+    if (this.ttl > 0 && this._now() - hit.at > this.ttl) {
+      this.map.delete(key);
+      return null;
+    }
+    return hit.value;
+  }
+  set(key, value) {
+    if (!key) return false;
+    this.map.delete(key);
+    this.map.set(key, { at: this._now(), value });
+    while (this.map.size > this.max) {
+      const oldest = this.map.keys().next().value;
+      this.map.delete(oldest);
+    }
+    return true;
+  }
+  clear() { this.map.clear(); }
+  get size() { return this.map.size; }
+}
+
+const sharedProbeCache = new ProbeCache(30000);
+
 function setActiveSpeedLimitKB(kb) {
   const bps = bytesPerSecondFromKB(kb);
   for (const group of activeLimiterGroups) group.setRate(bps);
@@ -105,6 +140,27 @@ class ChunkCheckpoint {
     if (this.completed.indexOf(index) >= 0) return false;
     this.completed.push(index);
     this.completed.sort((a, b) => a - b);
+    return true;
+  }
+  markThrottled(index, intervalMs, maxPending, now) {
+    const marked = this.mark(index);
+    if (!marked) return false;
+    const t = typeof now === 'function' ? now() : Date.now();
+    if (this._lastSave === undefined) this._lastSave = t;
+    this._pending = (this._pending || 0) + 1;
+    const gap = Math.max(0, Number(intervalMs) || 0);
+    const limit = Math.max(1, Number(maxPending) || 1);
+    if (this._pending >= limit || t - this._lastSave >= gap) {
+      this.save();
+      this._pending = 0;
+      this._lastSave = t;
+    }
+    return true;
+  }
+  flush() {
+    this.save();
+    this._pending = 0;
+    this._lastSave = Date.now();
     return true;
   }
   has(index) { return this.completed.indexOf(index) >= 0; }
@@ -264,4 +320,4 @@ class DownloadQueue {
 
 function bytesPerSecondFromKB(kb) { return Math.max(0, Number(kb) || 0) * 1024; }
 
-module.exports = { TokenBucket, LimiterGroup, setActiveSpeedLimitKB, ChunkCheckpoint, DownloadQueue, DownloadTask, TASK_STATE, bytesPerSecondFromKB };
+module.exports = { TokenBucket, LimiterGroup, setActiveSpeedLimitKB, ChunkCheckpoint, DownloadQueue, DownloadTask, TASK_STATE, bytesPerSecondFromKB, ProbeCache, sharedProbeCache };

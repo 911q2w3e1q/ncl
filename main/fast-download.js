@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { TokenBucket, LimiterGroup, ChunkCheckpoint, bytesPerSecondFromKB } = require('./download-engine.js');
+const { TokenBucket, LimiterGroup, ChunkCheckpoint, bytesPerSecondFromKB, ProbeCache, sharedProbeCache } = require('./download-engine.js');
 const { WorkerPool } = require('./download-worker-pool.js');
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
@@ -16,7 +16,7 @@ function ensureDir(dir) { if (dir) { try { fs.mkdirSync(dir, { recursive: true }
 function sha1File(p) {
   return new Promise((resolve, reject) => {
     const h = require('crypto').createHash('sha1');
-    const s = fs.createReadStream(p);
+    const s = fs.createReadStream(p, { highWaterMark: 1024 * 1024 });
     s.on('data', (d) => h.update(d));
     s.on('end', () => resolve(h.digest('hex')));
     s.on('error', reject);
@@ -169,6 +169,7 @@ async function fastDownload(sources, dest, opts = {}) {
     onProgress, sha1, retries = 3, timeout = 60000,
     threads: threadOverride = 0, cpuCount = 0, rand,
     speedLimitKB = 0, resumeCheckpoint = true,
+    probeCache = null, noProbeCache = false,
   } = opts;
   const group = new LimiterGroup();
   group.rate = bytesPerSecondFromKB(speedLimitKB);
@@ -178,9 +179,13 @@ async function fastDownload(sources, dest, opts = {}) {
   if (!list.length) { group.leave(); throw new Error('没有可用的下载地址'); }
   ensureDir(path.dirname(dest));
 
+  const cache = noProbeCache ? null : (probeCache || sharedProbeCache);
+  const probeKey = cache ? ProbeCache.keyOf(list) : '';
+  const cached = cache && probeKey ? cache.get(probeKey) : null;
   let probed;
   try {
-    probed = await Promise.all(list.map((s) => probeSource(s, Math.min(timeout, 5000))));
+    probed = cached || await Promise.all(list.map((s) => probeSource(s, Math.min(timeout, 5000))));
+    if (cache && probeKey && !cached && probed.length) cache.set(probeKey, probed);
   } catch (e) { group.leave(); throw e; }
   const usable = probed.filter((p) => p.ok && p.total > 0);
   if (!usable.length) { group.leave(); throw new Error('所有下载源均不可用'); }
@@ -208,6 +213,10 @@ async function fastDownload(sources, dest, opts = {}) {
   const tmp = dest + '.part';
   const fingerprint = ChunkCheckpoint.fingerprintOf(rangeRanked, dest, total, chunk);
   const ckpt = new ChunkCheckpoint(tmp + '.ckpt');
+  ckpt._lastSave = Date.now();
+  ckpt._pending = 0;
+  const CKPT_FLUSH_MS = 1000;
+  const CKPT_FLUSH_N = 8;
   let resumed = false;
   if (resumeCheckpoint && fs.existsSync(tmp) && fs.statSync(tmp).size === total && ckpt.load() && ckpt.validFor(fingerprint)) {
     resumed = true;
@@ -288,7 +297,7 @@ async function fastDownload(sources, dest, opts = {}) {
           health[si].fails = 0;
           completedBytes += need;
           tickBytes += need;
-          if (resumeCheckpoint) { ckpt.mark(idx); ckpt.save(); }
+          if (resumeCheckpoint) ckpt.markThrottled(idx, CKPT_FLUSH_MS, CKPT_FLUSH_N);
           done = true;
           report(false);
         } catch (e) {
