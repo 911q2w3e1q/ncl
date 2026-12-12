@@ -6,7 +6,7 @@ const path = require('path');
 const AdmZip = require('adm-zip');
 
 const updater = require('../main/mod-updater.js');
-const { scanModsParallel, closePool, jarFiles, fallbackMeta, getPool } = require('../main/mod-scan-parallel.js');
+const { scanModsParallel, closePool, jarFiles, fallbackMeta, fallbackParse, getPool, pools } = require('../main/mod-scan-parallel.js');
 
 let pass = 0, fail = 0;
 function ok(name, fn) {
@@ -117,8 +117,57 @@ function fixtureDir() {
     closePool();
   });
 
+  await aok('53-02：不同并发度各有独立池，切换不 terminate 旧池', async () => {
+    const p4a = getPool(4);
+    const p8 = getPool(8);
+    const p4b = getPool(4);
+    assert.strictEqual(p4a, p4b, '相同并发度应复用同一池');
+    assert.notStrictEqual(p4a, p8, '不同并发度应各有独立池');
+    assert.ok(pools.size >= 2, '池映射表应维护多个池');
+    const r4 = await scanModsParallel(dir, { concurrency: 4, forceParallel: true });
+    assert.equal(r4.length, 5, '切换到并发度 4 后扫描仍正常');
+    const r8 = await scanModsParallel(dir, { concurrency: 8, forceParallel: true });
+    assert.equal(r8.length, 5, '切换到并发度 8 后扫描仍正常');
+    closePool();
+  });
+
+  await aok('53-02：在飞任务期间切换并发度不丢失结果', async () => {
+    const dir2 = fixtureDir();
+    const [a, b] = await Promise.all([
+      scanModsParallel(dir2, { concurrency: 2, forceParallel: true }),
+      scanModsParallel(dir2, { concurrency: 6, forceParallel: true }),
+    ]);
+    assert.equal(a.length, 5);
+    assert.equal(b.length, 5);
+    assert.ok(a.every((m) => m.sha1 || m.disabled), '并发度 2 的任务未被误伤，sha1 保留');
+    assert.ok(b.every((m) => m.sha1 || m.disabled), '并发度 6 的任务未被误伤，sha1 保留');
+    try { fs.rmSync(dir2, { recursive: true, force: true }); } catch (_) {}
+    closePool();
+  });
+
+  ok('53-01：fallbackParse 对有效 jar 保留 SHA1 与元数据（与同步扫描一致）', () => {
+    const jar = path.join(dir, 'fabric-api-0.91.jar');
+    const viaFallback = fallbackParse(jar);
+    const viaSync = updater.readModMeta(jar);
+    assert.equal(viaFallback.sha1, viaSync.sha1, '回退解析应保留与同步扫描相同的 SHA1');
+    assert.equal(viaFallback.id, viaSync.id);
+    assert.equal(viaFallback.loader, viaSync.loader);
+  });
+
+  await aok('53-01：损坏 jar 走 worker 回退时保留 sha1（不再字段全空）', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ncl-modscan-fb-'));
+    fs.writeFileSync(path.join(d, 'garbage.jar'), 'this is not a zip file at all');
+    const r = await scanModsParallel(d, { concurrency: 2, forceParallel: true });
+    assert.equal(r.length, 1);
+    assert.equal(r[0].fileName, 'garbage.jar');
+    assert.equal(r[0].name, 'garbage');
+    assert.ok(r[0].sha1, '损坏 jar 走回退仍应保留 SHA1（供更新比对）');
+    assert.equal(r[0].sha1, updater.readModMeta(path.join(d, 'garbage.jar')).sha1);
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch (_) {}
+  });
+
   await aok('closePool 后进程可正常退出（无 worker 泄漏）', async () => {
-    await scanModsParallel(dir, { concurrency: 8 });
+    await scanModsParallel(dir, { concurrency: 8, forceParallel: true });
     closePool();
   });
 

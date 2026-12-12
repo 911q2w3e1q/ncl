@@ -9,7 +9,7 @@ const REPO = '911q2w3e1q/ncl';
 const BRANCH = process.argv[2] || 'main';
 const TAG = process.argv[3] || '';
 
-const INCLUDE_DIRS = ['main', 'renderer', 'assets', 'core', 'tools', 'test', 'build', 'dotnet/NCL.NET/Core', 'dotnet/NCL.NET/Forms', 'dotnet/NCL.NET/Resources', 'docs'];
+const INCLUDE_DIRS = ['main', 'renderer', 'assets', 'core', 'tools', 'test', 'build', 'ai', 'dotnet/NCL.NET/Core', 'dotnet/NCL.NET/Forms', 'dotnet/NCL.NET/Resources', 'docs'];
 const INCLUDE_FILES = ['package.json', 'package-lock.json', 'README.md', 'HANDOFF.md', 'LICENSE', '.gitignore'];
 
 const IGNORE = [
@@ -17,6 +17,7 @@ const IGNORE = [
   (p) => p.includes('/obj/') || p.includes('/bin/'),
   (p) => p.endsWith('.log'),
   (p) => p.endsWith('ai/ai-runtime.js'),
+  (p) => p.startsWith('ai/ort/'),
   (p) => p.endsWith('/.DS_Store'),
   (p) => p.includes('release/') || p.includes('release-linux-test/'),
   (p) => p.includes('electron-dists'),

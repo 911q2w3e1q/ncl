@@ -5,8 +5,7 @@ const os = require('os');
 const { WorkerPool } = require('./download-worker-pool.js');
 
 const WORKER = path.join(__dirname, 'mod-scan-worker.js');
-let pool = null;
-let poolSize = 0;
+const pools = new Map();
 
 function wanted(size) {
   const cpus = (os.cpus() || []).length || 4;
@@ -15,12 +14,12 @@ function wanted(size) {
 
 function getPool(size) {
   const n = wanted(size);
-  if (!pool || poolSize !== n) {
-    if (pool) { try { pool.terminate(); } catch (_) {} }
-    pool = new WorkerPool(n, { script: WORKER });
-    poolSize = n;
+  let p = pools.get(n);
+  if (!p) {
+    p = new WorkerPool(n, { script: WORKER });
+    pools.set(n, p);
   }
-  return pool;
+  return p;
 }
 
 function jarFiles(modsDir) {
@@ -47,6 +46,16 @@ function fallbackMeta(file) {
   return meta;
 }
 
+function fallbackParse(file) {
+  const base = fallbackMeta(file);
+  try {
+    const meta = require('./mod-updater.js').readModMeta(file);
+    if (!meta.name) meta.name = base.name;
+    if (!meta.sha1) meta.sha1 = base.sha1;
+    return meta;
+  } catch (_) { return base; }
+}
+
 const PARALLEL_MIN_JARS = 6;
 const PARALLEL_MIN_BYTES = 4 * 1024 * 1024;
 
@@ -70,15 +79,14 @@ async function scanModsParallel(modsDir, options) {
   }
   const p = getPool(o.concurrency);
   const results = await Promise.all(files.map((f) => p.submit({ type: 'scan', file: f })
-    .then((r) => (r && r.meta) ? r.meta : fallbackMeta(f))
-    .catch(() => fallbackMeta(f))));
+    .then((r) => (r && r.meta) ? r.meta : fallbackParse(f))
+    .catch(() => fallbackParse(f))));
   return results.sort((a, b) => a.fileName.localeCompare(b.fileName));
 }
 
 function closePool() {
-  if (pool) { try { pool.terminate(); } catch (_) {} }
-  pool = null;
-  poolSize = 0;
+  for (const p of pools.values()) { try { p.terminate(); } catch (_) {} }
+  pools.clear();
 }
 
-module.exports = { scanModsParallel, closePool, jarFiles, fallbackMeta, getPool };
+module.exports = { scanModsParallel, closePool, jarFiles, fallbackMeta, fallbackParse, getPool, pools };
