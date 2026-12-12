@@ -62,6 +62,26 @@ body.ui-dark {
   --yellow-tint: #37301c; --yellow-tint-border: #6b5b2f;
   --blue-tint: #1c2a40; --blue-tint-border: #334e73;
   --green-tint: #1b3024; --green-tint-border: #2f5b3d;
+  --accent-tint: #3a2130 !important;
+  --accent-tint-border: #713a57 !important;
+  --accent-deep: #f472b6 !important;
+}
+body.ui-dark .dl-detail { background: var(--surface) !important; }
+body.ui-dark .dl-cat:hover { background: #3a2130 !important; }
+body.ui-dark .dl-status-bar { background: #2b303a !important; }
+body.ui-dark #version-list .ver-item:nth-child(odd),
+body.ui-dark .vlist-scroll, body.ui-dark .wb-badge[data-type="old_beta"],
+body.ui-dark .wb-badge[data-type="old_alpha"], body.ui-dark .mg-ver-code,
+body.ui-dark .set-desc code, body.ui-dark .field-hint code,
+body.ui-dark .dl-empty-tip, body.ui-dark .dl-note { background: #242831 !important; }
+body.ui-dark .tw-role-pill.active { background: #3a2130 !important; color: #f472b6 !important; border-color: #713a57 !important; }
+body.ui-dark .ui-theme-opt { background: var(--surface) !important; }
+body.ui-dark .ui-theme-opt .uic i,
+body.ui-dark .ui-theme-opt[data-ui="classic"] .uic i:nth-child(1),
+body.ui-dark .ui-theme-opt[data-ui="shadow"] .uic i:nth-child(1),
+body.ui-dark .ui-theme-opt[data-ui="sidebar"] .uic i:nth-child(2),
+body.ui-dark .ui-theme-opt[data-ui="workbench"] .uic i:nth-child(1) {
+  background-image: repeating-linear-gradient(180deg, #e8eaed 0, #e8eaed 9px, #494f5b 9px, #494f5b 10px) !important;
 }
 body.ui-dark .ver-row .vtype.forge { background: #3a2918 !important; color: #f0a868 !important; border-color: #6b4a26 !important; }
 body.ui-dark .ver-row .vtype.neoforge { background: #3a1f22 !important; color: #f08a8f !important; border-color: #6b2f34 !important; }

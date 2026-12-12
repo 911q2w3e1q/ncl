@@ -1,7 +1,7 @@
 #ui-cursor-light{position:fixed;left:0;top:0;width:900px;height:900px;margin-left:-450px;margin-top:-450px;border-radius:50%;pointer-events:none;z-index:99999;opacity:0;transform:translate3d(-2000px,-2000px,0);will-change:transform;background:radial-gradient(circle,rgba(0,0,0,.10) 0,rgba(0,0,0,.055) 62px,rgba(255,255,255,0) 112px,rgba(255,255,255,.10) 205px,rgba(255,255,255,.055) 340px,rgba(255,255,255,0) 450px);transition:opacity .25s}
 body.ui-light-on #ui-cursor-light{opacity:1}
 .ui-theme-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;width:100%}
-.ui-theme-opt{border:1px solid var(--border);background:#fff;border-radius:11px;padding:9px 8px 8px;cursor:pointer;transition:.15s;text-align:center;color:var(--muted)}
+.ui-theme-opt{border:1px solid var(--border);background:var(--surface);border-radius:11px;padding:9px 8px 8px;cursor:pointer;transition:.15s;text-align:center;color:var(--muted)}
 .ui-theme-opt:hover{border-color:var(--accent);color:var(--accent)}
 .ui-theme-opt.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-tint)}
 .ui-theme-opt .uic{height:44px;border-radius:7px;border:1px solid var(--border);margin-bottom:7px;display:flex;overflow:hidden;background:var(--hover)}

@@ -51,5 +51,11 @@ ok(':root 定义 --surface 默认白色', /:root\s*\{[\s\S]*?--surface:\s*#fffff
 ok('body.ui-dark 覆盖 --surface 为深色', /body\.ui-dark\s*\{[\s\S]*?--surface:\s*#[0-9a-f]{6}/i.test(css));
 ok('深色背景遮罩规则存在', /body\.ui-dark\.has-bg\s+#main\s*\{[^}]*rgba\(10, 12, 16/.test(css));
 ok('表面白底已改走变量（无残留大面积 #fff 表面）', (css.match(/background:\s*var\(--surface\)/g) || []).length >= 40);
+ok('深色下 accent-tint 强制覆盖（压过 applyAccent 内联色）', /body\.ui-dark\s*\{[\s\S]*?--accent-tint:[^;]*!important/.test(css));
+ok('下载页详情面板深色覆盖', /body\.ui-dark\s+\.dl-detail\s*\{[^}]*--surface/.test(css));
+ok('联机陶瓦房主按钮深色覆盖', /body\.ui-dark\s+\.tw-role-pill\.active\s*\{[^}]*#[0-9a-f]{6}/i.test(css));
+
+const themesCss = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'ui-themes.css'), 'utf8');
+ok('主题选项卡片走 --surface 变量', /\.ui-theme-opt\s*\{[^}]*background:\s*var\(--surface\)/.test(themesCss));
 
 console.log('\n' + pass + ' 项通过 ✔');
